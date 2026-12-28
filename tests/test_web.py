@@ -112,6 +112,49 @@ class WebTests(unittest.TestCase):
         web.stop()
         self.assertIsNone(web.local_server)
 
+    def test_replays_have_separate_local_urls_and_revocable_photos(self):
+        web = self.web
+        web.apply(self.config)
+        web.start_local()
+        web.publish("active", self.rec, self.live, self.settings)
+        def get(path):
+            conn = HTTPConnection("127.0.0.1", web.local_server.server_port, timeout=3)
+            try:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        records = []
+        photo = cv.imencode(".jpg", np.full((35,65,3), 190, np.uint8))[1].tobytes()
+        for value in (85, 96):
+            rec = Recording(self.path.parent)
+            rec._write(Point(0, "10:00:00", value, "", "数字识别"), snapshot=photo)
+            rec.close()
+            url = web.history_url(rec, Update("历史回放"), self.settings)
+            records.append((rec, url[len(web.local_url)-1:]))
+        (first, one), (_, two) = records
+        self.assertNotEqual(one, two)
+        self.assertEqual(get(one), get("/"))
+        self.assertEqual(self.request(one+"api/monitor")[0], 404)
+        self.assertEqual(web.feed.snapshot()["mode"], "active")
+        self.assertEqual(json.loads(get("/api/monitor")[1])["current"], 73)
+        data = json.loads(get(one+"api/monitor")[1])
+        self.assertEqual((data["mode"], data["average"]), ("history", 85))
+        self.assertEqual(json.loads(get(two+"api/monitor")[1])["average"], 96)
+        image = "api/photo/"+data["session"]+"/0"
+        self.assertEqual(get(one+image), (200, photo))
+        self.assertEqual(get(two+image)[0], 404)
+        web.set_local_photos(False)
+        self.assertFalse(json.loads(get(one+"api/monitor")[1])["sharePhotos"])
+        self.assertEqual(get(one+image)[0], 404)
+        web.forget_history(first.path)
+        self.assertEqual(get(one+"api/monitor")[0], 410)
+        self.assertEqual(get(two+"api/monitor")[0], 200)
+        web.stop_local()
+        self.assertEqual(web.feed.snapshot()["mode"], "active")
+
     def test_routes_and_stop(self):
         self.web.apply(self.config)
         self.assertEqual(WebConfig.load(self.path),self.config)

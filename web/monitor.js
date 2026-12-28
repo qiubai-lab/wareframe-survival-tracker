@@ -4,6 +4,8 @@ const text = (id, value) => {
   if ($(id).textContent !== String(value)) $(id).textContent = value;
 };
 const modes = {idle:"等待开始", active:"监控中", paused:"已暂停", finished:"已结束", history:"历史回放"};
+const replay = /^\/history\/[a-f0-9]{32}\/$/.test(location.pathname);
+const api = (replay ? location.pathname : "/")+"api/";
 const fmt = seconds => {
   const t = Math.floor(Math.max(0, seconds));
   return [Math.floor(t/3600), Math.floor(t/60)%60, t%60].map(n => String(n).padStart(2,"0")).join(":");
@@ -409,7 +411,7 @@ function openPhoto(index){
   if(period && (data[index].t<view.t0 || data[index].t>view.t1)) locate(index);
   draw();
   caption();
-  const url="/api/photo/"+state.session+"/"+index;
+  const url=api+"photo/"+state.session+"/"+index;
   screenImage.hidden=true;
   text("photoMessage","正在加载截图…");
   $("photoMessage").hidden=false;
@@ -490,6 +492,7 @@ function apply(s){
   const dirty=offline||rebuild||s.samples.length||state?.mode!==s.mode||state?.status!==s.status||
     (s.mode==="active" && s.current==null && Math.floor(state.elapsed)!==Math.floor(s.elapsed));
   state=s;offline=false;
+  if(reset && replay) document.title="历史回放 · "+(data[0]?.time || "WF Monitor");
   summary();
   if(viewer.open && dirty)caption();
   if(rebuild||visits.length!==before)eventTable();
@@ -503,7 +506,11 @@ async function sync(){
   const timeout=setTimeout(()=>abort.abort(),5000);
   try {
     const query=new URLSearchParams({session:state?.session||"",revision:state?.revision??-1,offset:data.length});
-    const response=await fetch("/api/monitor?"+query,{cache:"no-store",signal:abort.signal});
+    const response=await fetch(api+"monitor?"+query,{cache:"no-store",signal:abort.signal});
+    if(replay && response.status===410){
+      location.reload();
+      return;
+    }
     if(!response.ok)throw Error("offline");
     apply(await response.json());
   }catch{

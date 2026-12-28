@@ -332,14 +332,14 @@ class LocalPage(Page):
         self.box(32, 316, 492, 99, PANEL, 12)
         self.symbol(60, 349, "history", MINT, 20)
         self.label(83, 349, "查看历史回放", 14, bold=True)
-        self.label(52, 383, "主窗口点击「历史回放」并选择记录，浏览器会自动打开。", 13, MUTED)
+        self.label(52, 383, "主窗口点击「历史记录」，选择一条记录即可在浏览器中查看。", 13, MUTED)
         self.footer("本机设置仅在本次运行中生效" if not self.running else "",
                     "详细监控", self.app.open_board, "external", "board")
         if self.running:
             Button(self, 30, 463, 118, 42, "停止服务", self.stop, "stop", "stop")
 
     def toggle(self):
-        self.web.local_feed.reset(self.photos.get())
+        self.web.set_local_photos(self.photos.get())
         self.app.render()
 
     def stop(self):

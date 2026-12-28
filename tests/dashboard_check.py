@@ -47,6 +47,12 @@ def check():
             wait(.05)
         assert dashboard.recording.count == count
 
+    def wait_history():
+        until = time.monotonic()+6
+        while dashboard.archive.job and time.monotonic()<until:
+            wait(.05)
+        assert not dashboard.archive.job
+
     with (tempfile.TemporaryDirectory() as tmp,
           patch("app.CONFIG",Path(tmp)/"settings.json"),
           patch("app.webbrowser.open", return_value=True) as browser,
@@ -260,8 +266,15 @@ def check():
             click("start")
             assert dashboard.mode == "paused"
             assert dashboard.web.feed.snapshot()["mode"] == "paused"
-            click("details")
+            assert "details" not in dashboard.buttons and "folder" not in dashboard.buttons
+            assert dashboard.buttons["history"][1].caption == "历史记录"
+            click("history")
+            wait_history()
+            assert not dashboard.archive.entries  # the current paused recording is protected
+            dashboard.archive.close()
+            click("settings")
             prefs = dashboard.preferences
+            prefs.select("diagnostics")
             assert prefs.current == "diagnostics"
             prefs.close()
             click("start")
@@ -270,8 +283,19 @@ def check():
             assert dashboard.mode == "finished" and dashboard.recording.count == 3
             path = dashboard.recording.path
             assert path.suffix == ".sqlite3"
-            with patch("app.filedialog.askopenfilename", return_value=str(path)):
-                click("history")
+            click("history")
+            wait_history()
+            history = dashboard.archive
+            assert len(history.entries) == 1 and history.entries[0].photos == 3
+            assert history.entries[0].average == 81 and history.entries[0].mission == 1214
+            history.rows[0].event_generate("<ButtonRelease-1>", x=50, y=21)
+            wait_history()
+            assert browser.call_args.args[0].startswith(dashboard.web.local_url+"history/")
+            assert dashboard.mode == "finished" and dashboard.web.feed.snapshot()["mode"] == "finished"
+            history.mirror.set(True)
+            with patch("history_dialog.filedialog.askopenfilename", return_value=str(path)):
+                history.browse_file()
+            wait_history()
             rec = dashboard.recording
             assert dashboard.mode == "history"
             assert dashboard.c.itemcget("low", "text") == "81%"
@@ -282,8 +306,8 @@ def check():
             assert len(rec.visits) == 1 and rec.visits[0].value == 81
             assert rec.visits[0].game_time == "20:14"
             assert len(rec.photos) == 3 and (rec.path.parent / rec.photos[0].photo).exists()
-            browser.assert_called_with(dashboard.web.local_url)
             assert dashboard.web.local_feed.snapshot()["photoCount"] == 3
+            history.close()
             click("settings")
             prefs = dashboard.preferences
             assert prefs.current == "storage"
@@ -302,6 +326,22 @@ def check():
             assert dashboard.settings.quality == "高清"
             prefs.close()
             click("start")
+            click("history")
+            wait_history()
+            history = dashboard.archive
+            assert len(history.entries) == 1 and history.entries[0].path == path
+            history.open_record(path)
+            wait_history()
+            assert dashboard.mode == "active" and dashboard.web.feed.snapshot()["mode"] == "active"
+            with patch("history_dialog.messagebox.askyesno", return_value=False):
+                history.delete(history.entries[0])
+            assert path.exists()
+            with patch("history_dialog.messagebox.askyesno", return_value=True):
+                history.rows[0].winfo_children()[0].invoke()
+            wait_history()
+            assert not path.exists() and not path.parent.exists()
+            assert not history.entries and not dashboard.web.local_server.replays
+            history.close()
             wait_for_samples(4)
             click("end")
             rec = dashboard.recording

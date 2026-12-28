@@ -137,6 +137,21 @@ class Point:
 
 
 @contextmanager
+def history_db(path):
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise ValueError("无法识别此监控数据库的版本")
+            session = db.execute("SELECT interval_seconds FROM session WHERE id=1").fetchone()
+            if session is None:
+                raise ValueError("此数据库缺少监控设置")
+            yield db, parse_interval(session[0])
+    except sqlite3.Error as exc:
+        raise ValueError(f"无法读取监控数据库，{exc}") from exc
+
+
+@contextmanager
 def history_rows(path):
     """Read either format without migrating or writing to the selected recording."""
     if path.suffix.lower() == ".csv":
@@ -147,20 +162,11 @@ def history_rows(path):
                 raise ValueError("请选择 WF Monitor 保存的 CSV 记录")
             yield header, rows, INTERVAL
         return
-    try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise ValueError("无法识别此监控数据库的版本")
-            session = db.execute("SELECT interval_seconds FROM session WHERE id=1").fetchone()
-            if session is None:
-                raise ValueError("此数据库缺少监控设置")
-            rows = db.execute("""SELECT stamp, seconds, oxygen, visitor, status, digits, ring,
-                                        game_time, game_seconds, photo, photo_bytes
-                                 FROM samples ORDER BY id""")
-            yield WITH_PHOTOS, rows, parse_interval(session[0])
-    except sqlite3.Error as exc:
-        raise ValueError(f"无法读取监控数据库，{exc}") from exc
+    with history_db(path) as (db, interval):
+        rows = db.execute("""SELECT stamp, seconds, oxygen, visitor, status, digits, ring,
+                                    game_time, game_seconds, photo, photo_bytes
+                             FROM samples ORDER BY id""")
+        yield WITH_PHOTOS, rows, interval
 
 
 def review_frame(directory, point, original_ring, detector, clock):

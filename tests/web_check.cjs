@@ -10,7 +10,6 @@ from monitor import Update
 from detector import Detector, Reading
 from mission_time import MissionClock
 from threading import Thread
-from types import SimpleNamespace
 import datetime, random, sys, os, tempfile
 import cv2 as cv, numpy as np
 from pathlib import Path
@@ -20,7 +19,12 @@ image='screenshots/0000001_202409.png'
 (root/image).parent.mkdir()
 (root/image).write_bytes(cv.imencode('.png',np.full((300,500,3),120,np.uint8))[1].tobytes())
 feed=WebFeed(True)
-server=Server(SimpleNamespace(host='127.0.0.1',port=0),feed)
+server=Server(None,feed,local_only=True)
+previous=Recording()
+previous.path=root/'previous.sqlite3'
+previous._add(Point(0,'2025-04-03 09:00:00',64,'','数字识别','1124:08',image,(root/image).stat().st_size))
+server.replays['a'*32]=WebFeed(True)
+server.replays['a'*32].publish('history',previous,Update("历史回放"),Settings())
 Thread(target=server.serve_forever,daemon=True).start()
 def publish(mode):
  if mode=='missing':
@@ -92,6 +96,18 @@ try{
  await page.goto('http://127.0.0.1:'+String(port).trim()+'/');
  const snap=async name=>{await page.waitForTimeout(150); await page.screenshot({path:'build/checks/web-'+name+'.png',fullPage:!await page.locator('#viewer').isVisible()})};
  await page.waitForFunction(()=>document.querySelector('#mode').textContent==='监控中',null,{timeout:3500});
+ const replay=await browser.newPage();
+ const replayUrl=page.url()+'history/'+'a'.repeat(32)+'/';
+ await replay.goto(replayUrl);
+ await replay.waitForFunction(()=>document.querySelector('#mode').textContent==='历史回放',null,{timeout:4000});
+ assert.equal(await replay.locator('#mission').textContent(),'1124:08');
+ assert((await replay.title()).includes('2025-04-03'));
+ await replay.locator('#photoHint').click();
+ await replay.waitForFunction(()=>document.querySelector('#screen').naturalWidth>0,null,{timeout:4000});
+ assert((await replay.locator('#screen').evaluate(el=>el.src)).startsWith(replayUrl+'api/photo/'));
+ assert.equal(await page.locator('#mode').textContent(),'监控中');
+ await replay.close();
+ await page.bringToFront();
  await snap('desktop');
  const oxygen=page.locator('#oxygen');
  const value=await oxygen.textContent();

@@ -91,6 +91,12 @@ def icon_image(name, color, size):
     elif name == "folder":
         line(2, 19, 2, 5, 9, 5, 11, 8, 22, 8, 22, 19, 2, 19)
         line(2, 11, 22, 11)
+    elif name == "trash":
+        line(3, 6, 21, 6)
+        line(9, 6, 9, 3, 15, 3, 15, 6)
+        line(5, 6, 6, 21, 18, 21, 19, 6)
+        line(10, 10, 10, 17)
+        line(14, 10, 14, 17)
     elif name == "visit":
         line(12, 2, 22, 12, 12, 22, 2, 12, 12, 2)
         d.ellipse((36,36,60,60), fill=color)
@@ -201,8 +207,8 @@ class Surface(tk.Canvas):
                                 font=(family, -self.px(size), "bold" if bold else "normal"),
                                 fill=color, **kwargs)
 
-    def symbol(self, x, y, name, color, size=16):
-        self.create_image(self.px(x), self.px(y), image=icon(name, color, self.px(size)))
+    def symbol(self, x, y, name, color, size=16, **kwargs):
+        return self.create_image(self.px(x), self.px(y), image=icon(name, color, self.px(size)), **kwargs)
 
     def line(self, x, y, right, bottom, color=EDGE):
         self.create_line(self.px(x), self.px(y), self.px(right), self.px(bottom), fill=color)
@@ -309,6 +315,7 @@ class Button(Surface):
             "published": (TINT, MINT), "pending": ("#382e23", AMBER),
             "board": ("#80baff", "#0b2544"), "end": (EDGE, "#ffabb5"),
             "resume": (EDGE, MINT),
+            "trash": (self["bg"], DIM),
             "flat": (self["bg"], MUTED), "selected": (TINT, MINT),
             "stop": ("#37252d", "#ffabb5"), "nav": (NAV, MUTED),
             "here": (TINT, MINT), "link": (self["bg"], MINT),
@@ -323,6 +330,8 @@ class Button(Surface):
                     "here": "#20493f"}.get(self.style, "#293847")
             if fg == MUTED:
                 fg = WHITE
+            if self.style == "trash":
+                fill, fg = "#382e35", "#ffabb5"
         edge = MINT if self.focus_get() is self else ""
         if self.pulse_color:
             self.create_image(0, 0, image=getattr(self, "glow", ""), anchor="nw", tags="halo")
@@ -341,6 +350,8 @@ class Button(Surface):
             self.label(41, mid, self.caption, self.size, fg, bold=self.style=="here")
             if self.indicator:
                 self.dot(self.w-16, mid, self.indicator, 3)
+        elif self.mark and not self.caption:
+            self.symbol(self.w/2, mid, self.mark, fg, self.size+3)
         else:
             tx = self.w/2 + (12 if self.mark else 0)
             tid = self.label(tx, mid, self.caption, self.size, fg, "center",

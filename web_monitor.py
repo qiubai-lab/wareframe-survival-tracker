@@ -185,10 +185,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(content)
 
-    def send_photo(self, session, index):
+    def send_photo(self, feed, session, index):
         # No filesystem path is accepted from the browser. Resolve on request so
         # history files moved or replaced since publication cannot escape the folder.
-        feed = self.server.feed
         entry = feed.photo(session, index)
         if not entry:
             return self.reply(404)
@@ -219,17 +218,24 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.tunnel is not None and not self.server.tunnel.ready:
                 return self.reply(503)
             url = urlsplit(self.path)
-            if url.path in self.server.assets:
-                return self.reply(200, *self.server.assets[url.path])
-            photo = re.fullmatch(r"/api/photo/([0-9a-f]{32})/([0-9]{1,10})", url.path)
+            route, feed = url.path, self.server.feed
+            replay = re.fullmatch(r"/history/([0-9a-f]{32})(/.*)", route)
+            if replay and self.server.local_only:
+                feed = self.server.replays.get(replay[1])
+                if feed is None:
+                    return self.reply(410, "该次回放已关闭，请在桌面端的历史记录中重新打开。".encode())
+                route = replay[2]
+            if route in self.server.assets:
+                return self.reply(200, *self.server.assets[route])
+            photo = re.fullmatch(r"/api/photo/([0-9a-f]{32})/([0-9]{1,10})", route)
             if photo:
-                return self.send_photo(photo[1], int(photo[2]))
-            if url.path != "/api/monitor":
+                return self.send_photo(feed, photo[1], int(photo[2]))
+            if route != "/api/monitor":
                 return self.reply(404)
             query = parse_qs(url.query, max_num_fields=5)
-            state = self.server.feed.snapshot(query.get("session", [""])[0],
-                                              int(query.get("revision", ["-1"])[0]),
-                                              int(query.get("offset", ["0"])[0]))
+            state = feed.snapshot(query.get("session", [""])[0],
+                                  int(query.get("revision", ["-1"])[0]),
+                                  int(query.get("offset", ["0"])[0]))
             if state is None:
                 return self.reply(503)
             body = json.dumps(state, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
@@ -253,6 +259,7 @@ class Server(ThreadingHTTPServer):
         self.feed = feed
         self.tunnel = tunnel
         self.local_only = local_only
+        self.replays = {}
         self.slots = BoundedSemaphore(16)
         folder = Path(__file__).with_name("web")
         self.assets = {url: ((folder / name).read_bytes(), mime)
@@ -331,10 +338,44 @@ class WebMonitor:
 
     def stop_local(self):
         if self.local_server:
+            self.forget_history()
             self.local_feed.reset(self.local_feed.share_photos)
             self.local_server.shutdown()
             self.local_server.server_close()
             self.local_server = None
+
+    def history_url(self, recording, last, settings):
+        """Give each local replay its own feed, leaving the dashboard and remote feeds live."""
+        self.start_local()
+        replays = self.local_server.replays
+        key = next((k for k, f in replays.items() if f.source.path == recording.path), None)
+        feed = WebFeed(self.local_feed.share_photos)
+        feed.publish("history", recording, last, settings)
+        if key is None and len(replays) >= 8:
+            # Closed browser tabs don't notify us. Bound retained full-session data.
+            replays.pop(next(iter(replays))).reset()
+        key = key or uuid4().hex
+        old = replays.get(key)
+        replays[key] = feed
+        if old:
+            old.reset()
+        return f"{self.local_url}history/{key}/"
+
+    def forget_history(self, path=None):
+        if self.local_server:
+            feeds = self.local_server.replays
+            for key, feed in list(feeds.items()):
+                if path is None or feed.source.path == path:
+                    feeds.pop(key).reset()
+
+    def set_local_photos(self, enabled):
+        self.local_feed.reset(enabled)
+        if self.local_server:
+            from monitor import Update
+            for feed in self.local_server.replays.values():
+                rec, status = feed.source, feed.state["status"]
+                feed.reset(enabled)
+                feed.publish("history", rec, Update(status), None)
 
     @property
     def tunnel_phase(self):

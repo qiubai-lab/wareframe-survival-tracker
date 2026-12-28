@@ -1,13 +1,13 @@
 """Compact, opt-in desktop controller for WF Monitor."""
-import os
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Thread
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 import webbrowser
 
 from chart import OxygenTrend, dial
 from dialogs import MobileAccess, Preferences
+from history_dialog import HistoryDialog
 from mission_time import clock_seconds
 from monitor import Monitor, Update, WINDOW_LOST
 from picker import VIEW_ONLY, WindowPicker
@@ -55,7 +55,7 @@ class Dashboard:
         self.last = Update("尚未开始")
         self.monitor = self.worker = None
         self.updates = Queue()
-        self.loading = self.preferences = self.mobile = None
+        self.archive = self.preferences = self.mobile = None
         self.web = WebMonitor(CONFIG.with_name("web.json"))
         self.buttons = {}
         self.trend = OxygenTrend(self.c)
@@ -64,7 +64,7 @@ class Dashboard:
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def update_title(self):
-        title = "WF Monitor  ·  氧气监控  v7.5"
+        title = "WF Monitor  ·  氧气监控  v7.6"
         if self.target:
             name = " ".join(self.target.title.split())
             title += "  ·  " + (name[:23]+"…" if len(name)>24 else name)
@@ -95,7 +95,6 @@ class Dashboard:
             return self.select_target()
         self.target = current
         self.update_title()
-        self.cancel_history()
         if self.mode != "paused":
             self.recording = Recording(self.settings.directory, self.settings.limit_mb, self.settings.interval)
             # Replacing a capture window must not opt this recording into new screenshot settings.
@@ -137,7 +136,8 @@ class Dashboard:
         self.render()
 
     def close(self):
-        self.cancel_history()
+        if self.archive:
+            self.archive.close()
         if self.preferences:
             self.preferences.close()
         if self.mobile:
@@ -182,6 +182,8 @@ class Dashboard:
                 self.trend.show(self.recording, elapsed)
         if self.preferences:
             self.preferences.tick()
+        if self.archive:
+            self.archive.sync()
         if self.mobile:
             self.mobile.panel.sync()
         self.root.after(100, self.poll)
@@ -191,83 +193,41 @@ class Dashboard:
         self.root.attributes("-topmost", self.pinned)
         self.render()
 
-    def folder(self):
-        try:
-            folder = self.recording.path.parent if self.recording.path else self.settings.directory
-            folder.mkdir(exist_ok=True, parents=True)
-            os.startfile(folder)
-        except OSError as exc:
-            messagebox.showerror("无法打开记录目录", str(exc), parent=self.root)
-
-    def cancel_history(self):
-        if self.loading is not None:
-            self.loading.set()
-            self.loading = None
-
     def history(self):
-        if self.loading is not None:
-            self.cancel_history()
+        if self.archive is None:
+            self.archive = HistoryDialog(self)
+        self.archive.show()
+        return self.archive
+
+    @property
+    def active_path(self):
+        return self.recording.path if self.mode in ("active", "paused") else None
+
+    def history_removed(self, path):
+        self.web.forget_history(path)
+        if (self.mode in ("finished", "history") and self.recording.path
+                and self.recording.path.resolve() == path):
+            self.recording = Recording()
+            self.last = Update("尚未开始")
+            self.mode = "idle"
             self.render()
-            return
-        try:
-            self.settings.directory.mkdir(exist_ok=True, parents=True)
-            name = filedialog.askopenfilename(
-                parent=self.root, title="选择监控记录", initialdir=self.settings.directory,
-                filetypes=[("监控记录", ("*.sqlite3", "*.csv")), ("SQLite 数据库", "*.sqlite3"),
-                           ("旧版 CSV 记录", "*.csv")])
-            if not name:
-                return
-        except OSError as exc:
-            messagebox.showerror("无法读取记录", str(exc), parent=self.root)
-            return
-        # A previously unsupported map can have hundreds of unrecognized
-        # screenshots. Keep review off Tk's event loop and out of live updates.
-        cancelled = self.loading = Event()
-        result = Queue()
-        progress = None
 
-        def track(done, total):
-            nonlocal progress
-            progress = f"复核截图 {done*100//total}%"
-
-        def load():
-            try:
-                result.put(Recording.load(name, cancelled.is_set, track))
-            except Exception as exc:
-                result.put(exc)
-
-        def complete():
-            if cancelled.is_set():
-                return
-            try:
-                recording = result.get_nowait()
-            except Empty:
-                if progress:
-                    self.c.itemconfigure("detail", text=progress)
-                self.root.after(50, complete)
-                return
-            self.loading = None
-            if isinstance(recording, Exception):
-                self.render()
-                messagebox.showerror("无法读取记录", str(recording), parent=self.root)
-            else:
-                self.show_history(recording)
-                self.open_board()
-
-        Thread(target=load, name="History", daemon=True).start()
-        self.render()
-        self.root.after(50, complete)
-
-    def show_history(self, recording):
-        self.recording = recording
-        self.mode = "history"
+    @staticmethod
+    def replay_status(recording):
         count = recording.reviewed + recording.interpolated
         status = "历史回放"
         if count:
             status += f" · 氧气补全 {count} 点"
         if recording.timers_reviewed:
             status += f" · 恢复 {recording.timers_reviewed} 处计时"
-        self.last = Update(status)
+        return Update(status)
+
+    def show_history(self, recording):
+        if self.mode in ("active", "paused"):
+            return
+        self.recording = recording
+        self.mode = "history"
+        self.last = self.replay_status(recording)
         self.render()
 
     def configure(self, page="storage"):
@@ -295,9 +255,6 @@ class Dashboard:
             self.mobile = MobileAccess(self)
         self.mobile.show()
 
-    def diagnostics(self):
-        self.configure("diagnostics")
-
     def button(self, key, *args):
         # Preserve focus and held clicks across monitor snapshots.
         self.active_buttons.add(key)
@@ -310,7 +267,7 @@ class Dashboard:
 
     @property
     def status(self):
-        return "正在加载" if self.loading else MODES[self.mode]
+        return MODES[self.mode]
 
     def average_text(self, elapsed):
         average = self.recording.minute_average(elapsed, final=self.mode != "active")
@@ -360,11 +317,11 @@ class Dashboard:
         pos = c.bbox(tid)[2]/c.scale + 14
         c.line(pos, 21, pos, 35)
         note = f"已恢复 {rec.timers_reviewed} 处计时" if rec.timers_reviewed else f"每 {step:g} 秒采样"
-        can_switch = self.target is not None and not live and not self.loading
+        can_switch = self.target is not None and not live
         if can_switch:
             self.button("target", pos+5, 10, 104, 36, "切换窗口", self.select_target, "window")
         else:
-            if not self.target and not self.loading and self.mode != "history":
+            if not self.target and self.mode != "history":
                 note = "请重新选择窗口" if paused else "未选择抓取窗口"
             c.label(pos+15, 28, warning or note, 13, AMBER if warning else MUTED)
         self.button("pin", 384, 10, 82, 36, "已置顶" if self.pinned else "置顶", self.pin,
@@ -394,9 +351,7 @@ class Dashboard:
         detail = {"下降异常，待插值": "等待插值", "捕获失败，自动重试": "正在重试"}.get(
             self.last.status, self.last.status)
         detail_color = accent if live and value is not None else MUTED
-        if self.loading:
-            detail = "正在加载…"
-        elif paused and not self.target:
+        if paused and not self.target:
             detail = "抓取窗口已关闭"
         elif stale:
             detail = "暂时无法识别读数"
@@ -423,12 +378,7 @@ class Dashboard:
         self.button("phone", 285, 297, 107, 38, "手机访问", self.phone, "stop" if publishing else "phone",
                     "published" if self.web_phase == "connected" else "pending" if publishing else "soft", 13)
 
-        if live or paused:
-            self.button("details", 403, 297, 68, 38, "识别详情", self.diagnostics)
-        else:
-            self.button("history", 403, 297, 68, 38, "取消加载" if self.loading else "历史回放", self.history)
-        c.line(474, 309, 474, 323)
-        self.button("folder", 477, 297, 68, 38, "记录目录", self.folder)
+        self.button("history", 400, 297, 140, 38, "历史记录", self.history, "history", "soft", 13)
         net = {"starting": "正在发布", "connected": "已发布", "reconnecting": "正在重连",
                "error": "发布异常"}.get(self.web_phase)
         sharing = net or ("局域网异常" if self.web.error else "局域网已开启" if self.web.server else
