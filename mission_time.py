@@ -51,20 +51,41 @@ class MissionClock:
         return (x,y,s) if score >= .53 else None
 
     def _parse(self, gray, x, y, s):
+        # Normalize the available timer row, not a fixed number of minute digits.
+        # The two seconds digits must still fit to the right of a separator.
+        pitch, gap = 13.5, 7
+        width = int((gray.shape[1]-x)/s + 3)
+        if width < 50:
+            return None
         matrix = np.float32([[s, 0, x-2.5*s-.5], [0, s, y+15.5*s-.5]])
-        patch = cv.warpAffine(gray, matrix, (124,23), flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
-        strokes = stroke_map(patch)
-
+        patch = cv.warpAffine(gray, matrix, (width,23), flags=cv.INTER_LINEAR|cv.WARP_INVERSE_MAP)
+        strokes = stroke_map(patch)[1:22]
         def colon(cx):
-            return match(strokes[1:22,cx-7:cx+7], self.colon)[0]
+            # Allow the colon's center to move by half its width.
+            return match(strokes[:, cx-7:cx+7], self.colon)[0]
 
-        # Digits have a fixed advance in this font. Colons use half that width.
-        colon_score, first = max((colon(cx), n) for n,cx in ((1,20),(2,34),(3,47)))
-        if colon_score < .59:
+        # After n digits the colon is centered half a digit further on. In
+        # particular 999:59 and 1000:00 have different separator positions.
+        field_width = round(2*pitch + gap)
+        # Allow the quiet margin after the last digit to be cropped off.
+        for first in range(1, int(width / pitch)):
+            cx = round((first + .5) * pitch)
+            if cx + field_width - 4 > width:
+                return None
+            colon_score = colon(cx)
+            if colon_score >= .59:
+                break
+        else:
             return None
         groups = [first, 2]
-        if colon((0,54,68,81)[first]) >= .60:
+        second = cx + field_width
+        if second + field_width - 4 <= width and colon(second) >= .60:
             groups.append(2)
+        # Match each glyph once across the row, then take peaks in the individual
+        # digit cells. Long recordings can contain thousands of frames to review.
+        right = min(width, cx + (len(groups)-1)*field_width)
+        matches = [(n, cv.matchTemplate(strokes[:, :right], ref, cv.TM_CCOEFF_NORMED).max(axis=0))
+                   for n, ref in self.glyphs]
         cursor = 10.
         fields = []
         scores = [colon_score]
@@ -72,19 +93,18 @@ class MissionClock:
             field = ""
             for _ in range(count):
                 cx = round(cursor)
-                cell = strokes[1:22, cx-8:cx+8]
                 ranks = [0.]*10
-                for n, ref in self.glyphs:
-                    ranks[n] = max(ranks[n], match(cell, ref)[0])
+                for n, peaks in matches:
+                    ranks[n] = max(ranks[n], float(peaks[cx-8:cx-2].max()))
                 digit = max(range(10), key=ranks.__getitem__)
                 best, runner = sorted(ranks, reverse=True)[:2]
                 if best < .49 or best-runner < .018:
                     return None
                 scores.append(best)
                 field += str(digit)
-                cursor += 13.5
+                cursor += pitch
             fields.append(field)
-            cursor += 7
+            cursor += gap
         text = ":".join(fields)
         try:
             clock_seconds(text)
@@ -99,22 +119,30 @@ class MissionClock:
             top = max(0, int(anchor.y+36*s))
             bottom = min(h, int(anchor.y+158*s))
             left = max(0, int(anchor.x-147*s))
-            frame = frame[top:bottom, left:int(anchor.x+54*s)]
-        elif w >= 600:
-            frame = frame[:, :max(200, round(w*.25))]
-        if min(frame.shape[:2]) < 12:
+            # Keep label search local, but let a long line of digits extend past
+            # the oxygen panel. Read only the strip beneath the matched label.
+            label_right = int(anchor.x+54*s)-left
+            frame = frame[top:bottom, left:]
+        else:
+            label_right = max(200, round(w*.25)) if w >= 600 else w
+        label_area = frame[:, :label_right]
+        if min(label_area.shape[:2]) < 12:
             return None
         # Bright colored effects can wash out individual strokes. Prefer the
         # cleanest matching scale/channel and use elapsed time only to rank
         # actually recognized candidates, never to synthesize a timestamp.
         candidates = []
-        for gray in (frame[:,:,:3].min(axis=2), cv.cvtColor(frame,cv.COLOR_BGR2GRAY)):
-            loc = self._locate(gray, anchor.scale if anchor else None)
+        for channel in (lambda im: im[:,:,:3].min(axis=2), lambda im: cv.cvtColor(im,cv.COLOR_BGR2GRAY)):
+            loc = self._locate(channel(label_area), anchor.scale if anchor else None)
             if not loc:
                 continue
             x, y, s = loc
+            top = int(y+14*s)
+            if top >= frame.shape[0]:
+                continue
+            gray = channel(frame[top:int(y+42*s+2)])
             for factor in (1.,1.025,.98,1.05,.96,.99,1.01,1.04,1.06):
-                read = self._parse(gray, x, y, s*factor)
+                read = self._parse(gray, x, y-top, s*factor)
                 if read:
                     score, text = read
                     if self.last and now is not None:

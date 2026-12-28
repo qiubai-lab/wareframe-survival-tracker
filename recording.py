@@ -92,9 +92,11 @@ class Settings:
         temp.replace(path)
 
 
-def duration(seconds):
+def duration(seconds, *, compact=False):
     minutes, sec = divmod(max(0, int(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
+    if compact and not hours:
+        return f"{minutes:02}:{sec:02}"
     return f"{hours:02}:{minutes:02}:{sec:02}"
 
 
@@ -108,6 +110,7 @@ def storage_size(size):
 
 INTERPOLATED = "前后插值估算"
 REVIEWED = "截图复核估算"
+OXYGEN_REVIEW = {"暂时无法确认读数", "读数冲突，等待复核", "等待生存任务"}
 ABNORMAL_DROP = "下降异常，待插值"
 SECONDS_PER_PERCENT = 1.5  # Survival life support drains 40 percentage points per minute.
 BREAKS = {"采样结束", "窗口已最小化", "等待游戏启动", "正在定位界面",
@@ -124,6 +127,7 @@ class Point:
     game_time: str = ""
     photo: str = ""
     size: int = 0
+    timer_reviewed: bool = False
 
     @property
     def label(self):
@@ -160,7 +164,7 @@ def history_rows(path):
 
 
 def review_frame(directory, point, original_ring, detector, clock):
-    """Only restore a missing reading when the saved frame corroborates it."""
+    """Read a saved frame once. Timer and oxygen recovery are independent."""
     try:
         path = (directory/point.photo).resolve()
         if not path.is_relative_to(directory.resolve()) or not path.is_file():
@@ -169,13 +173,16 @@ def review_frame(directory, point, original_ring, detector, clock):
         if frame is None:
             return
         result = detector.read(frame)
+        if not point.game_time:
+            timer = clock.recognize(frame, result.anchor, point.seconds)
+            point.game_time = clock.confirm(timer, point.seconds) or ""
+            point.timer_reviewed = bool(point.game_time)
+        if point.value is not None or point.status not in OXYGEN_REVIEW:
+            return
         if point.status == "等待生存任务":
             # v3.1 and earlier never looked for the alternate Survival label.
             if result.anchor is None or result.anchor.template == "label":
                 return
-            if not point.game_time:
-                timer = clock.recognize(frame, result.anchor, point.seconds)
-                point.game_time = clock.confirm(timer, point.seconds) or ""
             if result.value is not None:
                 point.value, point.status = result.value, REVIEWED
             return
@@ -192,7 +199,7 @@ def review_frame(directory, point, original_ring, detector, clock):
         else:
             return
         point.status = REVIEWED
-    except (OSError, ValueError, cv.error):
+    except (OSError, ValueError, RuntimeError, cv.error):
         return
 
 
@@ -201,6 +208,7 @@ class Recording:
         self.directory = directory
         self.interval = parse_interval(interval)
         self.points = []
+        self.latest_oxygen = None
         self.visits = []
         self.photos = []
         self.photo_error = ""
@@ -209,6 +217,9 @@ class Recording:
         self.photo_bytes = 0
         self.count = self.total = 0
         self.low = self.high = None
+        self._average_minute = None
+        self._average_count = 0
+        self._average = None
         self.db = self.path = None
         self.error = ""
         self._started = None
@@ -216,8 +227,9 @@ class Recording:
         self._seen = {}
         self._left = None
         self._last_game_seconds = None
+        self._timer_index = None
         self._pending = []
-        self.interpolated = self.reviewed = 0
+        self.interpolated = self.reviewed = self.timers_reviewed = 0
 
     def elapsed(self, now=None):
         if self._started is None:
@@ -227,6 +239,32 @@ class Recording:
     def start(self):
         if self._started is None:
             self._started = time.monotonic()
+
+    def minute_average(self, elapsed, *, final=False):
+        """Snapshot the cumulative average without scanning samples or SQLite."""
+        minute = int(elapsed // 60)
+        if self.count and (final or minute != self._average_minute):
+            if self.count != self._average_count:
+                self._average = self.total / self.count
+                self._average_count = self.count
+            self._average_minute = minute
+        return self._average
+
+    def live_timer(self, update):
+        """Advance missing HUD times by sample steps for display only."""
+        if update.game_time or update.reading is None or self._timer_index is None:
+            return update.game_time, False
+        anchor = self.points[self._timer_index]
+        missed = len(self.points)-1-self._timer_index
+        if not missed:
+            return anchor.game_time, False
+        # Accumulate fractional intervals before rounding to whole HUD seconds.
+        total = self._last_game_seconds + int(round(missed*self.interval, 9))
+        first, _, rest = anchor.game_time.partition(":")
+        if ":" in rest:
+            hours, rem = divmod(total, 3600)
+            return f"{hours:0{len(first)}d}:{rem//60:02d}:{rem%60:02d}", True
+        return f"{total//60:0{len(first)}d}:{total%60:02d}", True
 
     def _count(self, p):
         self.count += 1
@@ -246,9 +284,11 @@ class Recording:
                     and game_seconds < self._last_game_seconds-2)):
             self._left = None
             self._last_game_seconds = None
+            self._timer_index = None
             self._pending.clear()
         if game_seconds is not None:
             self._last_game_seconds = game_seconds
+            self._timer_index = len(self.points)
 
         left = self._left
         if left is not None and p.value is not None and p.value < left.value:
@@ -259,6 +299,7 @@ class Recording:
                 p.value, p.status = None, ABNORMAL_DROP
 
         self.points.append(p)
+        self.timers_reviewed += int(p.timer_reviewed)
         if p.photo:
             self.photos.append(p)
             self.photo_bytes += p.size
@@ -268,7 +309,9 @@ class Recording:
             if self._left is not None:
                 self._pending.append((len(self.points), p))
             return []
-        self._left = p
+        # Keep the last accepted reading for display across capture gaps.
+        # Only _left is eligible for interpolation and resets at a break.
+        self.latest_oxygen = self._left = p
         self._count(p)
         pending, self._pending = self._pending, []
         if not pending or p.seconds <= left.seconds:
@@ -330,6 +373,9 @@ class Recording:
         if self._started is None or (update.timestamp and update.timestamp < self._started):
             return
         r = update.reading
+        if r is None:
+            # Window lifecycle notifications are not timed HUD samples.
+            self._timer_index = None
         if r is None and (not self.points or self.points[-1].status in BREAKS):
             return
         t = self.elapsed(update.timestamp or None)
@@ -367,10 +413,12 @@ class Recording:
             self.db = None
 
     @classmethod
-    def load(cls, path, cancelled=None):
+    def load(cls, path, cancelled=None, progress=None):
         obj = cls()
         obj.path = Path(path)
-        detector = clock = None
+        # Release the database read lock before potentially lengthy screenshot OCR.
+        samples = []
+        total = 0
         with history_rows(obj.path) as (header, rows, interval):
             obj.interval = interval
             for row in rows:
@@ -397,9 +445,32 @@ class Recording:
                     # An old interpolation may itself have used a misread endpoint.
                     # Rebuild it from accepted observations, never use it as evidence.
                     point.value, point.status = None, "待插值"
-                if v is None and photo and status in ("暂时无法确认读数", "读数冲突，等待复核", "等待生存任务"):
-                    if detector is None:
-                        detector, clock = Detector(), MissionClock()
-                    review_frame(obj.path.parent, point, ring, detector, clock)
-                obj._add(point)
+                review = bool(photo and (not game_time or (v is None and status in OXYGEN_REVIEW)))
+                samples.append((point, ring, review, obj.interval))
+                total += int(review)
+
+        detector = Detector() if total else None
+        clock = MissionClock() if total else None
+        done = 0
+        for point, ring, review, interval in samples:
+            if cancelled and cancelled():
+                return None
+            obj.interval = interval
+            if clock:
+                # Trust recorded timestamps, but do not carry a previous mission's
+                # clock across pauses or disconnected stretches.
+                if (point.status in BREAKS or
+                        (obj.points and point.seconds-obj.points[-1].seconds > gap_limit(obj.interval))):
+                    clock.last = clock.pending = None
+                if point.game_time:
+                    clock.last = clock_seconds(point.game_time), point.seconds
+                    clock.pending = None
+            if review:
+                if progress:
+                    progress(done, total)
+                review_frame(obj.path.parent, point, ring, detector, clock)
+                done += 1
+            obj._add(point)
+        if progress and total:
+            progress(done, total)
         return obj

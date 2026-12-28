@@ -60,6 +60,58 @@ class WebTests(unittest.TestCase):
         sample = "http://192.168.100.200:3312/"
         self.assertEqual(cv.QRCodeDetector().detectAndDecode(np.asarray(address_qr(sample,152)))[0],sample)
 
+    def test_local_dashboard_is_on_demand_and_independent(self):
+        web = self.web
+        self.assertEqual(web.local_url, "")
+        web.start_local()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(web.config.enabled)
+        self.assertIsNone(web.server)
+        self.assertIsNone(web.tunnel)
+        port = web.local_server.server_port
+        self.assertEqual(web.local_url, f"http://127.0.0.1:{port}/")
+        self.assertEqual(web.local_server.server_address, ("127.0.0.1", port))
+        web.start_local()
+        self.assertEqual(web.local_server.server_port, port)
+
+        def get(path, headers=None):
+            conn = HTTPConnection("127.0.0.1", port, timeout=3)
+            try:
+                conn.request("GET", path, headers=headers or {})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        rec = Recording(self.path.parent)
+        self.addCleanup(rec.close)
+        photo = cv.imencode(".jpg", np.full((35,65,3), 190, np.uint8))[1].tobytes()
+        rec._write(Point(0, "10:00:00", 73, "", "数字识别"), snapshot=photo)
+        web.apply(self.config)
+        web.publish("active", rec, self.live, self.settings)
+        self.assertEqual(get("/")[0], 200)
+        self.assertEqual(get("/api/monitor", {"Host":"example.org"})[0], 403)
+        snapshot = json.loads(get("/api/monitor")[1])
+        url = "/api/photo/"+snapshot["session"]+"/0"
+        self.assertEqual(get(url), (200, photo))
+        self.assertEqual(snapshot["photoCount"], 1)
+        self.assertTrue(snapshot["photoSize"])
+        self.assertTrue(snapshot["photoRate"])
+        self.assertEqual(self.request(url)[0], 404)
+        self.assertFalse(web.feed.snapshot()["photoSize"])
+        self.assertFalse(web.feed.snapshot()["sharePhotos"])
+        web.local_feed.reset(False)
+        web.publish("active", rec, self.live, self.settings)
+        self.assertEqual(get(url)[0], 404)
+        web.stop_local()
+        self.assertEqual(web.local_url, "")
+        self.assertIsNone(web.local_feed.snapshot())
+        self.assertEqual(self.request("/api/monitor")[0], 200)
+        web.start_local()
+        self.assertFalse(web.local_feed.share_photos)
+        web.stop()
+        self.assertIsNone(web.local_server)
+
     def test_routes_and_stop(self):
         self.web.apply(self.config)
         self.assertEqual(WebConfig.load(self.path),self.config)
@@ -166,10 +218,12 @@ class WebTests(unittest.TestCase):
         sample(103, 9)
         snap = feed.snapshot()
         self.assertEqual((snap["current"], snap["status"], snap["low"]), (None, ABNORMAL_DROP, 98))
+        self.assertEqual(snap["lastOxygen"], 98)
         self.assertIsNone(snap["samples"][1][1])
         sample(106, 94)
         delta = feed.snapshot(snap["session"], snap["revision"], 2)
         self.assertEqual((delta["offset"], delta["current"], delta["low"]), (1, 94, 94))
+        self.assertEqual(delta["lastOxygen"], 94)
         self.assertEqual(delta["samples"][0][1:3], (96, INTERPOLATED))
         self.assertEqual(delta["average"], 96)
         self.assertEqual(delta["interpolated"], 1)
@@ -190,6 +244,7 @@ class WebTests(unittest.TestCase):
         feed.publish("active",rec,Update("等待生存任务",detail="D:/private"),self.settings)
         delta = feed.snapshot(session,0,1)
         self.assertIsNone(delta["current"])
+        self.assertEqual(delta["lastOxygen"],71)
         self.assertEqual(len(delta["samples"]),1)
         self.assertNotIn("private",json.dumps(delta))
         rec._add(Point(4,"10:00:04",75,"","双重校验通过","03:14"))
@@ -202,4 +257,5 @@ class WebTests(unittest.TestCase):
         self.assertEqual(repair["current"],75)
         feed.publish("history",Recording(),Update("历史回放"),self.settings)
         self.assertNotEqual(feed.snapshot()["session"],session)
+        self.assertIsNone(feed.snapshot()["lastOxygen"])
         self.assertEqual(feed.snapshot(session,0,2)["samples"],[])

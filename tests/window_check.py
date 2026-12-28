@@ -3,7 +3,6 @@ from pathlib import Path
 from threading import Thread
 import time
 import tkinter as tk
-from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageTk
@@ -51,39 +50,38 @@ def check():
     wait(.6)  # let DWM present the test fixture before starting capture
     hwnd = int(root.frame(), 16)
     assert window_info(hwnd).title == root.title()
-    monitor = Monitor(record)
+    monitor = Monitor(record, target=window_info(hwnd))
     thread = Thread(target=monitor.run)
-    with patch("monitor.find_game", side_effect=lambda: window_info(hwnd)):
-        thread.start()
-        try:
-            wait(2)
-            assert events[-1].reading and events[-1].reading.value == 81
-            resize(800, 450, 1.30)
-            wait(2.8)
-            assert events[-1].window.width == 800
-            assert events[-1].reading and events[-1].reading.value == 81
-            root.iconify()
-            wait(.8)
-            assert events[-1].status == "窗口已最小化" and events[-1].reading is None
-            root.deiconify()
-            cover.lift()
-            wait(2.6)
-            assert events[-1].reading and events[-1].reading.value == 81
-            resize(800, 450, 1, support)
-            wait(3.3)
-            assert events[-1].reading and events[-1].reading.value == 97
-            assert events[-1].game_time == "03:30"
-        finally:
-            # Destroy the capture target first, as when the game closes.
-            root.withdraw()
-            wait(.65)
-            monitor.stop.set()
-            while thread.is_alive():
-                root.update()
-                thread.join(.02)
-            canvas.delete("all")
-            canvas.hud = None
-            root.destroy()
+    thread.start()
+    try:
+        wait(2)
+        assert events[-1].reading and events[-1].reading.value == 81
+        resize(800, 450, 1.30)
+        wait(2.8)
+        assert events[-1].window.width == 800
+        assert events[-1].reading and events[-1].reading.value == 81
+        root.iconify()
+        wait(.8)
+        assert events[-1].status == "窗口已最小化" and events[-1].reading is None
+        root.deiconify()
+        cover.lift()
+        wait(2.6)
+        assert events[-1].reading and events[-1].reading.value == 81
+        resize(800, 450, 1, support)
+        wait(3.3)
+        assert events[-1].reading and events[-1].reading.value == 97
+        assert events[-1].game_time == "03:30"
+    finally:
+        # Destroy the capture target first, as when the game closes.
+        root.withdraw()
+        wait(.65)
+        monitor.stop.set()
+        while thread.is_alive():
+            root.update()
+            thread.join(.02)
+        canvas.delete("all")
+        canvas.hud = None
+        root.destroy()
     print("Window capture, occlusion, resize and resume: OK", flush=True)
 
 

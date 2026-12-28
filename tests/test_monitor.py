@@ -6,8 +6,8 @@ import cv2 as cv
 import numpy as np
 
 from detector import Detector, Reading
-from monitor import Monitor
-from windows import Window, game_rank
+from monitor import Monitor, WINDOW_LOST
+from windows import Window, game_rank, resolve_window
 
 
 class RecognitionTests(unittest.TestCase):
@@ -82,14 +82,38 @@ class RecognitionTests(unittest.TestCase):
 
 
 class MonitorTests(unittest.TestCase):
+    @patch("windows.window_info")
+    def test_confirmed_identity_survives_resize_but_not_reuse(self, info):
+        target = Window(1, "游戏窗口", 800, 600, False, 123, "Game")
+        resized = Window(1, "新的标题", 1280, 720, False, 123, "Game")
+        info.return_value = resized
+        self.assertEqual(resolve_window(target), resized)
+        for other in (Window(2, target.title, 800, 600, False, 123, "Game"),
+                      Window(1, target.title, 800, 600, False, 456, "Game"),
+                      Window(1, target.title, 800, 600, False, 123, "Other"), None):
+            info.return_value = other
+            self.assertIsNone(resolve_window(target))
+
+    @patch("monitor.WindowCapture")
+    @patch("windows.window_info")
+    def test_no_capture_of_other_window_when_target_closes(self, info, capture):
+        events = []
+        target = Window(37, "星际战甲", 1280, 720, False, 1)
+        monitor = Monitor(events.append, target=target)
+        info.return_value = Window(37, target.title, 1280, 720, False, 2)
+        monitor.step(1)
+        self.assertEqual(events[-1].status, WINDOW_LOST)
+        info.return_value = target
+        monitor.step(4)
+        capture.assert_not_called()
+
     @patch("monitor.encode_image")
     @patch("monitor.WindowCapture")
-    @patch("monitor.window_info")
-    @patch("monitor.find_game")
-    def test_custom_step_no_screenshots(self, find, info, capture, encode):
+    @patch("windows.window_info")
+    def test_custom_step_no_screenshots(self, info, capture, encode):
         events = []
-        monitor = Monitor(events.append,interval=1.5)
-        find.return_value = info.return_value = Window(32,"星际战甲",900,600,False)
+        info.return_value = Window(32,"星际战甲",900,600,False)
+        monitor = Monitor(events.append,interval=1.5,target=info.return_value)
         capture.return_value.read.return_value = np.zeros((120,200,4),np.uint8)
         for t in (0, .8, 1.49, 1.5, 2.99, 3, 4.5):
             monitor.step(t)
@@ -106,24 +130,23 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(game_rank("Warframe Launcher", "Launcher"))
 
     @patch("monitor.WindowCapture")
-    @patch("monitor.window_info")
-    @patch("monitor.find_game")
-    def test_period_and_lifecycle(self, find, info, capture):
+    @patch("windows.window_info")
+    def test_period_and_lifecycle(self, info, capture):
         events = []
-        monitor = Monitor(events.append)
         original = Window(37, "星际战甲", 1280, 720, False)
-        find.return_value = info.return_value = original
+        monitor = Monitor(events.append, target=original)
+        info.return_value = original
         capture.return_value.read.return_value = np.zeros((120, 200, 4), np.uint8)
         with patch.object(monitor.detector, "read", return_value=Reading(67, "双重校验通过")):
             for t in (0, .3, .6, 2.999, 3, 3.2, 4.5, 5.99, 6):
                 monitor.step(t)
             self.assertEqual(capture.return_value.read.call_count, 3)
             self.assertEqual(events[-1].reading.value, 67)
-            find.return_value = info.return_value = Window(37, original.title, 0, 0, True)
+            info.return_value = Window(37, original.title, 0, 0, True)
             monitor.step(6.3)
             capture.return_value.close.assert_called_once()
             self.assertIsNone(events[-1].reading)
-            find.return_value = info.return_value = Window(37, original.title, 1920, 1080, False)
+            info.return_value = Window(37, original.title, 1920, 1080, False)
             monitor.step(7)
             monitor.step(9)
             self.assertEqual(capture.call_count, 2)
@@ -133,10 +156,14 @@ class MonitorTests(unittest.TestCase):
             monitor.paused.clear()
             monitor.step(13)
             self.assertEqual(events[-1].reading.value, 67)
-            find.return_value = info.return_value = None
+            info.return_value = None
             monitor.step(13.2)
             self.assertIsNone(events[-1].reading)
-            find.return_value = info.return_value = Window(42, original.title, 960, 540, False)
+            self.assertTrue(monitor.paused.is_set())
+            info.return_value = Window(42, original.title, 960, 540, False)
+            monitor.step(16)
+            self.assertEqual(capture.call_args.args[0], 37)
+            monitor = Monitor(events.append, target=info.return_value)
             monitor.step(16)
             capture.assert_called_with(42, 3)
             capture.return_value.read.return_value = None

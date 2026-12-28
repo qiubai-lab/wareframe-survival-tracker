@@ -56,6 +56,7 @@ h2 svg { color:var(--accent) }
 #ticks { stroke:var(--faint); opacity:.6 }
 #needle { fill:var(--panel); stroke:var(--accent); stroke-width:3 }
 .oxygen.warning { --accent:var(--amber); --arc-start:#e27551 }
+.oxygen.stale .dial { --accent:var(--muted); --arc-start:var(--faint); color:var(--muted) }
 .center { position:absolute; inset:9% 0 0; display:flex; flex-direction:column; align-items:center; justify-content:center }
 .center h2 { color:var(--muted); font-size:clamp(12px,5.2cqw,16px); font-weight:500 }
 .reading { font:600 24cqw/1.2 var(--numbers); letter-spacing:-.065em; margin:1cqw 0 4cqw; display:flex; align-items:baseline; gap:1.8cqw }
@@ -110,6 +111,8 @@ canvas.dragging {cursor:grabbing}
 .times span { gap:9px; font-size:14px }
 .times span svg { width:17px; height:17px }
 .times strong { font:550 clamp(22px,2vw,28px)/1.25 var(--numbers);letter-spacing:-.5px }
+#mission.estimated { color:var(--muted) }
+#mission.estimated::before { content:"≈"; font-size:.8em; margin-right:.15em }
 .info b {font-weight:550; font-size:14px }
 .visitors {grid-area:visitors; min-height:274px}
 .visitors .heading { min-height:32px;margin-bottom:13px }
@@ -131,6 +134,11 @@ body:has(#viewer[open]) {overflow:hidden}
 #viewer::backdrop {background:#030710cc}
 #viewer .heading,.photo-footer {padding:12px 18px;gap:12px}
 #photoStamp {color:var(--muted);font-size:14px;margin-right:auto}
+#photoUsage {color:var(--muted);font-size:13px}
+@media (max-width:760px) {
+  #viewer .heading {flex-wrap:wrap}
+  #photoUsage {order:1;flex-basis:100%;font-size:12px}
+}
 #viewer .tool {flex-shrink:0;width:40px;height:40px}
 .frame {height:min(58vw,calc(96vh - 155px));height:min(58vw,calc(96dvh - 155px));background:#05090e;display:grid;place-items:center}
 #photoMessage {color:#afbed0;text-align:center;padding:12px}

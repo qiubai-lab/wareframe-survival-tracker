@@ -23,6 +23,10 @@ feed=WebFeed(True)
 server=Server(SimpleNamespace(host='127.0.0.1',port=0),feed)
 Thread(target=server.serve_forever,daemon=True).start()
 def publish(mode):
+ if mode=='missing':
+  feed.source._add(Point(1203,'2026-01-01 20:24:12',None,'','暂时无法确认读数'))
+  feed.publish('active',feed.source,Update('暂时无法确认读数',reading=Reading()),Settings())
+  return
  if mode=='sample':
   if os.environ.get('WF_SAMPLE'):
    photo=Path(os.environ['WF_SAMPLE']).read_bytes()
@@ -36,9 +40,11 @@ def publish(mode):
   assert (reading.value,timer)==(97,'03:30')
   r=Recording(root)
   r._write(Point(0,'2026-01-01 20:04:09',100,'','数字识别','03:27'))
-  r._write(Point(3,'2026-01-01 20:04:12',reading.value,'焦虑',reading.status,timer),reading.digits,reading.ring,photo)
+  # Simulate an old recording with a good oxygen sample and no stored clock.
+  r._write(Point(3,'2026-01-01 20:04:12',reading.value,'焦虑',reading.status),reading.digits,reading.ring,photo)
   r.close()
   history=Recording.load(r.path)
+  assert history.timers_reviewed==1 and history.visits[0].game_time==timer
   assert (r.path.parent/history.photos[0].photo).read_bytes()==photo
   feed.publish('history',history,Update('历史回放'),Settings())
   return
@@ -55,7 +61,9 @@ def publish(mode):
   # Approach the true minimum at the natural rate, then simulate a spurious 9%.
   if i<=121:p.value=min(v,19+2*(121-i))
   if i==122:p.value=9
-  if i!=399:p.photo=image
+  if i!=399:
+   p.photo=image
+   p.size=(root/image).stat().st_size
   r._add(p)
  r._elapsed=1200 if mode!='idle' else 0
  if mode=='active':r.start()
@@ -85,6 +93,23 @@ try{
  const snap=async name=>{await page.waitForTimeout(150); await page.screenshot({path:'build/checks/web-'+name+'.png',fullPage:!await page.locator('#viewer').isVisible()})};
  await page.waitForFunction(()=>document.querySelector('#mode').textContent==='监控中',null,{timeout:3500});
  await snap('desktop');
+ const oxygen=page.locator('#oxygen');
+ const value=await oxygen.textContent();
+ const color=()=>oxygen.evaluate(el=>getComputedStyle(el).color);
+ const normal=await color();
+ child.stdin.write('missing\n');
+ await page.locator('.oxygen.stale').waitFor();
+ assert.equal(await oxygen.textContent(),value);
+ assert.notEqual(await color(),normal);
+ assert.equal(await page.locator('#nowLabel').textContent(),'上次氧气');
+ assert.equal(await page.locator('#quality').textContent(),'暂时无法识别读数');
+ assert.equal(await page.locator('#mission.estimated').textContent(),'82:18');
+ await snap('stale');
+ child.stdin.write('active\n');
+ await page.locator('.oxygen:not(.stale)').waitFor();
+ assert.equal(await color(),normal);
+ assert.equal(await page.locator('#nowLabel').textContent(),'当前氧气');
+ assert.equal(await page.locator('#mission:not(.estimated)').textContent(),'82:15');
  assert.equal(await page.locator('#interpolated').textContent(),'5 个');
  assert.equal(requests.length,0);
  const box=()=>page.locator('#graph').boundingBox();
@@ -124,6 +149,11 @@ try{
  await page.keyboard.press('Escape');
  await page.locator('#latest').click();
  assert(await start()>=900);
+ await page.locator('#photoHint').click();
+ await loaded();
+ assert((await src()).endsWith('/400'));
+ assert.match(await page.locator('#photoUsage').textContent(),/共 400 张 .*小时/);
+ await page.locator('#closePhoto').click();
  await page.locator('#graph').click({position:{x:445,y:95}});
  await loaded();
  const i=Number((await src()).split('/').at(-1));
@@ -203,7 +233,7 @@ try{
  assert.equal(await page.locator('#tipValue').textContent(),'97%');
  await page.locator('#photoHint').tap();
  await loaded();
- assert.equal(await page.locator('#photoClock').textContent(),'任务 03:30');
+ assert.equal(await page.locator('#photoClock').textContent(),'任务 03:30（截图复核）');
  assert((await src()).endsWith('/1'));
  await snap('mobile-photo');
  await page.setViewportSize({width:1366,height:900});

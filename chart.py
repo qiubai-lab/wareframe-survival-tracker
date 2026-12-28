@@ -1,20 +1,18 @@
-"""Time-based oxygen plot. Missing observations end a line segment."""
+"""Desktop oxygen dial, time-based trend and capture diagnostics."""
 from bisect import bisect_left
-from math import ceil
+from functools import lru_cache
+from math import cos, radians, sin
+from operator import attrgetter
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
-from recording import INTERPOLATED, REVIEWED, duration, gap_limit
-from ui import AMBER, BG, BLUE, DIM, MINT, MUTED, NUM, WHITE
+from recording import duration, gap_limit, INTERPOLATED
+from ui import AMBER, BG, BLUE, DIM, EDGE, MINT, MUTED, NUM, Surface
 
 
-def bounds(values):
-    if not values:
-        return 0, 100
-    low, high = min(values), max(values)
-    step = min(25, max(5, ceil((high-low+10)/20)*5))
-    bottom = min(100-step*4, max(0, int(((high+low)/2 - 2*step)/5)*5))
-    return bottom, bottom+4*step
+def oxygen_y(value, height):
+    """Keep the same absolute 100–0% scale across desktop plots."""
+    return height*(100-value)/100
 
 
 def segments(points, interval=3):
@@ -29,148 +27,137 @@ def segments(points, interval=3):
         yield line
 
 
-class Plot:
-    def __init__(self, canvas, on_photo):
-        self.c = canvas
-        self.hits = []
-        self.on_photo = on_photo
-        self.target = None
-        canvas.bind("<Motion>", self.hover)
-        canvas.bind("<ButtonRelease-1>", self.click)
-        canvas.bind("<Leave>", lambda _: self.clear())
+def recent_window(points, elapsed):
+    """Use elapsed monitoring seconds, independent of the sampling interval."""
+    end = max(elapsed, points[-1].seconds if points else 0)
+    start = max(0, end - 15*60)
+    first = bisect_left(points, start, key=attrgetter("seconds"))
+    return start, end, points[first:]
 
-    def clear(self):
-        self.target = None
-        self.c.delete("tooltip")
-        self.c.configure(cursor="")
 
-    def click(self, event):
-        self.hover(event)
-        if self.target:
-            self.on_photo(self.target)
+def plot_image(groups, start, end, width, height, pad):
+    # Supersample the thin line and its translucent fill, keeping breaks empty.
+    scale = 3
+    size = ((width+2*pad)*scale, (height+2*pad)*scale)
+    image = Image.new("RGB", size, BG)
+    draw = ImageDraw.Draw(image)
+    mask = Image.new("L", size)
+    fill = ImageDraw.Draw(mask)
+    edge = pad*scale
+    bottom = edge+height*scale
+    unit = max(1, edge/6)
+    for j in range(5):
+        y = round(edge+j*height*scale/4)
+        for x in range(edge, edge+width*scale, round(7*unit)):
+            draw.line((x, y, x+3*unit, y), EDGE, round(unit))
+    paths = []
+    for group in groups:
+        coords = [(round(edge+width*scale*(p.seconds-start)/max(1, end-start)),
+                   round(edge+oxygen_y(p.value, height*scale))) for p in group]
+        if len(group)>1:
+            fill.polygon([(coords[0][0], bottom), *coords, (coords[-1][0], bottom)], 255)
+        paths.append(coords)
+    if paths:
+        gradient = ImageOps.flip(Image.linear_gradient("L")).resize((1, size[1]))
+        gradient = gradient.point(lambda n: n*.28).resize(size)
+        gradient.paste(0, (0, 0, *size), ImageOps.invert(mask))
+        image.paste(MINT, (0, 0, *size), gradient)
+    for group, coords in zip(groups, paths):
+        for i in range(1, len(group)):
+            estimated = group[i-1].status == INTERPOLATED or group[i].status == INTERPOLATED
+            draw.line([coords[i-1], coords[i]], BLUE if estimated else MINT, round(1.8*unit))
+        for i, (x, y) in enumerate(coords):
+            if len(group)==1 or (group is groups[-1] and i==len(group)-1):
+                r = unit*(4 if group is groups[-1] else 2)
+                draw.ellipse((x-r,y-r,x+r,y+r), MINT, BG, round(1.4*unit))
+            if group[i].visitor:
+                r = round(4.5*unit)
+                draw.polygon([(x-r,y),(x,y-r),(x+r,y),(x,y+r)], AMBER, BG, round(unit))
+    return image.resize((width+2*pad, height+2*pad), Image.Resampling.LANCZOS)
 
-    def plot(self, rect, recording, period, idle):
-        c = self.c
-        self.clear()
-        x, y, right, bottom = self.rect = rect
-        width, height = right-x, bottom-y
-        end = (period or 300) if idle else max(recording.elapsed(), 15)
-        start = max(0, end-period) if period else 0
-        first = bisect_left(recording.points, start, key=lambda p: p.seconds)
-        points = recording.points[first:]
-        values = [p.value for p in points if p.value is not None]
-        lo, hi = bounds(values)
 
-        def xpos(p):
-            return x+width*(p.seconds-start)/(end-start)
+class OxygenTrend(Surface):
+    """A rolling 15-minute view, separate from the full browser chart."""
+    def __init__(self, parent):
+        super().__init__(parent, parent.scale)
+        self.place(x=self.px(216), y=self.px(50), width=self.px(324), height=self.px(164))
+        self.symbol(10, 15, "pulse", MINT, 18)
+        self.label(27, 15, "氧气波动", 14, bold=True)
+        self.label(320, 15, "最近 15 分钟", 12, MUTED, "e")
+        for j in range(5):
+            self.label(34, 45+j*22, f"{100-j*25}%", 11, DIM, "e", NUM, tags="level")
+        self.tick = None
 
-        def ypos(p):
-            return y+height*(hi-p.value)/(hi-lo)
+    def show(self, rec, elapsed):
+        self.tick = int(elapsed)
+        start, end, tail = recent_window(rec.points, elapsed)
+        groups = list(segments(tail, rec.interval))
+        self.delete("plot")
+        self.image = ImageTk.PhotoImage(plot_image(groups, start, end,
+                                                   self.px(273), self.px(88), self.px(6)))
+        self.create_image(self.px(38), self.px(39), image=self.image, anchor="nw", tags="plot")
+        if not groups:
+            self.box(111, 74, 139, 30, BG, tags="plot")
+            self.label(180, 89, "等待有效读数" if not rec.points else "该时段暂无读数",
+                       13, MUTED, "center", tags="plot")
+        if end >= 1:
+            ticks = 3 if end >= 3 else 1
+            for j in range(ticks+1):
+                t = duration(start+(end-start)*j/ticks)
+                self.label(44+273*j/ticks, 152, t[3:] if end<3600 else t,
+                           11, DIM, "w" if j==0 else "e" if j==ticks else "center", NUM, tags="plot")
 
-        for i in range(5):
-            cy = y + i*height/4
-            val = hi - i*(hi-lo)//4
-            c.label(x-14, cy, f"{val}%", 12, DIM, "e", NUM)
-            c.line(x, cy, right, cy, "#2b3542", dash=(3, 5) if i != 4 else ())
-        for i in range(6):
-            tick = duration(start+i*(end-start)/5)
-            c.label(x+i*width/5, bottom+22, tick if end >= 3600 else tick[3:],
-                    12, DIM, "center", NUM)
-        if not values:
-            c.label((x+right)/2, y+height*.35, "开始监控后将在这里绘制氧气曲线" if idle
-                    else "这段时间没有有效的氧气读数", 14, MUTED, "center")
 
-        self.hits = []
-        if values:
-            factor = max(2, round(c.scale*2))
-            w, h = round(width*factor)+1, round(height*factor)+1
-            line = Image.new("RGBA", (w,h))
-            stroke = ImageDraw.Draw(line)
-            mask = Image.new("L", (w,h))
-            fill = ImageDraw.Draw(mask)
-            last = None
-            dashed = []
-            for segment in segments(points,recording.interval):
-                path = [(round((xpos(p)-x)*factor), round((ypos(p)-y)*factor)) for p in segment]
-                last = segment[-1]
-                if len(path) == 1:
-                    a,b = path[0]
-                    r = 2*factor
-                    stroke.ellipse((a-r,b-r,a+r,b+r), fill=MINT)
-                else:
-                    fill.polygon([(path[0][0],h), *path, (path[-1][0],h)], fill=255)
-                    start_index = 0
-                    for i in range(1,len(path)):
-                        if INTERPOLATED in (segment[i-1].status,segment[i].status):
-                            if i-start_index > 1:
-                                stroke.line(path[start_index:i], fill=MINT, width=2*factor, joint="curve")
-                            dashed.append((segment[i-1], segment[i]))
-                            start_index = i
-                    if len(path)-start_index > 1:
-                        stroke.line(path[start_index:], fill=MINT, width=2*factor, joint="curve")
-            fade = Image.new("L", (1,h))
-            fade.putdata([round(75*(1-i/h)**1.4) for i in range(h)])
-            shade = Image.new("RGBA", (w,h), MINT)
-            shade.putalpha(fade.resize((w,h)))
-            shade = Image.composite(shade, Image.new("RGBA", (w,h)), mask)
-            pic = Image.alpha_composite(shade, line)
-            self.photo = ImageTk.PhotoImage(pic.resize((c.px(width)+1,c.px(height)+1),
-                                                       Image.Resampling.LANCZOS))
-            c.create_image(c.px(x), c.px(y), anchor="nw", image=self.photo)
-            for a,b in dashed:
-                c.line(xpos(a), ypos(a), xpos(b), ypos(b), BLUE, width=c.px(2), dash=(5,4))
-            if dashed:
-                c.line(257,y-42,280,y-42,BLUE,width=c.px(2),dash=(4,3))
-                c.label(288,y-42,"前后插值",12,MUTED)
-            if points[-1].value is not None:
-                self.dot(xpos(last), ypos(last), MINT)
+@lru_cache(maxsize=24)
+def dial(value, size, stale=False):
+    # Same sweep and markings as the full browser instrument.
+    image = Image.new("RGBA", (760, 760))
+    draw = ImageDraw.Draw(image)
 
-        for p in points:
-            if p.value is None and not p.visitor and not p.photo:
-                continue
-            xx = xpos(p)
-            yy = ypos(p) if p.value is not None else y
-            self.hits.append((xx, yy, p))
-            if p.status in (INTERPOLATED, REVIEWED) and p.value is not None:
-                self.dot(xx, yy, BLUE, radius=3.5)
-            if p.visitor:
-                c.line(xx, y, xx, bottom, "#b88659", dash=(3,4))
-                xx, yy, r = c.px(xx), c.px(yy), c.px(6)
-                c.create_polygon(xx-r,yy, xx,yy-r, xx+r,yy, xx,yy+r,
-                                 fill=AMBER, outline=BG, width=1)
+    def polar(percent, radius):
+        a = radians(137 + 2.66*percent)
+        return (round(380+4*radius*cos(a)), round(380+4*radius*sin(a)))
 
-    def dot(self, x, y, color, tags=(), radius=4.5):
-        px = self.c.px
-        self.c.create_oval(px(x-radius), px(y-radius), px(x+radius), px(y+radius),
-                           fill=color, outline=BG, width=2, tags=tags)
+    def disc(at, radius, color):
+        x, y = polar(at, 76)
+        draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=color)
 
-    def hover(self, event):
-        c = self.c
-        self.clear()
-        x,y = event.x/c.scale, event.y/c.scale
-        if not self.hits:
-            return
-        left,top,right,bottom = self.rect
-        if not (left-4 <= x <= right+4 and top-5 <= y <= bottom+4):
-            return
-        i = bisect_left(self.hits, x, key=lambda hit: hit[0])
-        xx, yy, p = min(self.hits[max(0,i-1):i+1], key=lambda hit: abs(hit[0]-x))
-        if abs(xx-x) > 24:
-            return
-        if p.photo:
-            self.target = p
-            c.configure(cursor="hand2")
-        tag = "tooltip"
-        c.line(xx, top, xx, bottom, DIM, tags=tag)
-        self.dot(xx, yy, AMBER if p.visitor else MINT, tag)
-        bx = xx+12 if xx < (left+right)/2 else xx-202
-        by = max(top+4, min(yy-47, bottom-102))
-        c.box(bx, by, 190, 96, "#0b1017", 10, outline="#465260", tags=tag)
-        c.label(bx+13, by+20, duration(p.seconds), 14, WHITE, family=NUM, tags=tag)
-        c.label(bx+177, by+20, p.label, 16, BLUE if "估算" in p.status else MINT, "e", NUM, tags=tag)
-        c.label(bx+13, by+47, p.stamp[-8:], 12, MUTED, family=NUM, tags=tag)
-        c.label(bx+177, by+47, p.visitor+" 到访" if p.visitor else p.status,
-                12, AMBER if p.visitor else MUTED, "e", tags=tag)
-        c.label(bx+13, by+73, "任务 " + (p.game_time or "—"), 12, WHITE, tags=tag)
-        if p.photo:
-            c.label(bx+177, by+73, "点击看图", 12, MINT, "e", tags=tag)
+    warn = value is not None and value <= 30
+    start, end = ((222,111,69), (255,192,124)) if warn else ((41,160,188), (92,230,191))
+    if stale:
+        start, end = (89, 101, 115), (156, 168, 181)
+    for i in range(0, 101, 2):
+        draw.line([polar(i, 85), polar(i, 89 if i%10 else 93)],
+                  fill="#394857" if i%10 else "#627489", width=4 if i%10 else 6)
+    track = "#253440"
+    draw.arc((60,60,700,700), 137, 403, fill=track, width=32)
+    disc(0, 16, track)
+    disc(100, 16, track)
+    if value is not None:
+        for i in range(value*8+1):
+            t = i/max(1, value*8)
+            rgb = tuple(round(a+(b-a)*t) for a,b in zip(start, end))
+            disc(i/8, 16, rgb)
+        disc(value, 21, end)
+        disc(value, 11, BG)
+    return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS))
+
+
+def trace(canvas, points, interval, x, y, w, h):
+    """Show at most 30 samples to help spot recognition gaps."""
+    tail = points[-30:]
+    groups = list(segments(tail, interval))
+    if not groups:
+        canvas.label(x+w/2, y+h/2, "等待有效读数", 13, DIM, "center")
+        return
+    span = max(interval*29, tail[-1].seconds-tail[0].seconds)
+    for group in groups:
+        prev = None
+        for p in group:
+            cx = x + w*(1-(tail[-1].seconds-p.seconds)/span)
+            cy = y + oxygen_y(p.value, h)
+            color = BLUE if p.status == INTERPOLATED else MINT
+            if prev:
+                canvas.line(*prev, cx, cy, color)
+            canvas.dot(cx, cy, color, 2)
+            prev = cx, cy

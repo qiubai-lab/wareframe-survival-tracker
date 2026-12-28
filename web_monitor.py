@@ -1,4 +1,4 @@
-"""Read-only LAN and temporary remote dashboards with independent photo permissions."""
+"""Read-only desktop, LAN and temporary remote dashboards with independent permissions."""
 from dataclasses import dataclass, asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from quick_tunnel import QuickTunnel
-from recording import PHOTO_NAME
+from recording import PHOTO_NAME, storage_size
 
 
 @dataclass(frozen=True)
@@ -93,8 +93,7 @@ class WebFeed:
                 self.revision = 0
                 self.last_revision = None
                 self.changed_at = 0
-                self.latest = self.timer = None
-                self.estimated = False
+                self.timer = None
                 self.stamp = ""
             # Interpolation corrects previously published nulls. Invalidate
             # clients' old cursor and reconstruct just the changed tail.
@@ -111,25 +110,32 @@ class WebFeed:
                 if has_photo:
                     self.photos[len(self.rows)] = (directory, p.photo)
                 self.rows.append((round(p.seconds, 3), p.value, p.status, p.game_time, p.stamp,
-                                  p.visitor, has_photo))
-                if p.value is not None:
-                    self.latest = p.value
-                    self.estimated = "估算" in p.status
+                                  p.visitor, has_photo, p.timer_reviewed))
                 if p.game_time:
                     self.timer = p.game_time
                 if p.status != "采样结束":
                     self.stamp = p.stamp
-            current = self.latest
+            latest = rec.latest_oxygen
+            current = last_oxygen = latest.value if latest else None
+            timer, timer_estimated = self.timer, False
             if mode == "active":
                 current = last.reading.value if last.reading else None
+                timer, timer_estimated = rec.live_timer(last)
             self.published = now
             self.state = dict(
                 session=self.session, revision=self.revision, mode=mode, status=last.status,
                 elapsed=rec.elapsed(now), interval=settings.interval if mode == "idle" else rec.interval,
-                current=current, estimated=self.estimated, timer=self.timer, stamp=self.stamp, count=rec.count,
+                current=current, lastOxygen=last_oxygen, estimated=bool(latest and "估算" in latest.status),
+                timer=timer, timerEstimated=timer_estimated, stamp=self.stamp, count=rec.count,
                 average=rec.total / rec.count if rec.count else None, low=rec.low, high=rec.high,
                 interpolated=rec.interpolated,
                 sharePhotos=self.share_photos, photoCount=len(self.photos),
+                photoSize=storage_size(rec.photo_bytes) if self.photos else "",
+                photoRate=storage_size(rec.photo_bytes * 3600 / len(self.photos) / rec.interval)
+                if self.photos else "",
+                photoWarning=("已达截图上限" if rec.capped else
+                              "截图保存失败" if rec.photo_error or last.detail == "截图编码失败" else "")
+                if self.share_photos else "",
                 storageError=bool(rec.error))
 
     def snapshot(self, session="", revision=-1, offset=0):
@@ -206,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            if self.server.local_only and self.headers.get("Host") != self.server.local_host:
+                return self.reply(403)
             # Fail closed while starting, reconnecting or shutting down, including
             # the time between reaching the deadline and terminating cloudflared.
             if self.server.tunnel is not None and not self.server.tunnel.ready:
@@ -241,15 +249,17 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, config, feed, *, tunnel=None):
+    def __init__(self, config, feed, *, tunnel=None, local_only=False):
         self.feed = feed
         self.tunnel = tunnel
+        self.local_only = local_only
         self.slots = BoundedSemaphore(16)
         folder = Path(__file__).with_name("web")
         self.assets = {url: ((folder / name).read_bytes(), mime)
                        for url, (name, mime) in ASSETS.items()}
-        address = ("127.0.0.1", 0) if tunnel else (config.host, config.port)
+        address = ("127.0.0.1", 0) if tunnel or local_only else (config.host, config.port)
         super().__init__(address, Handler)
+        self.local_host = f"127.0.0.1:{self.server_port}"
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -277,6 +287,8 @@ class WebMonitor:
     def __init__(self, path):
         self.path = path
         self.feed = WebFeed()
+        self.local_feed = WebFeed(True)
+        self.local_server = None
         self.tunnel = self.remote_feed = None
         self.server = None
         self.error = ""
@@ -294,10 +306,35 @@ class WebMonitor:
             self.server = server
 
     def publish(self, mode, recording, last, settings):
+        if self.local_server:
+            self.local_feed.publish(mode, recording, last, settings)
         if self.server:
             self.feed.publish(mode, recording, last, settings)
         if self.tunnel and self.tunnel.active:
             self.remote_feed.publish(mode, recording, last, settings)
+
+    @property
+    def local_url(self):
+        return f"http://{self.local_server.local_host}/" if self.local_server else ""
+
+    def start_local(self):
+        """An on-demand view of the desktop data. Never enable LAN or write a config."""
+        if self.local_server:
+            return
+        server = Server(None, self.local_feed, local_only=True)
+        try:
+            Thread(target=server.serve_forever, args=(.1,), name="LocalWeb", daemon=True).start()
+        except RuntimeError:
+            server.server_close()
+            raise
+        self.local_server = server
+
+    def stop_local(self):
+        if self.local_server:
+            self.local_feed.reset(self.local_feed.share_photos)
+            self.local_server.shutdown()
+            self.local_server.server_close()
+            self.local_server = None
 
     @property
     def tunnel_phase(self):
@@ -336,6 +373,7 @@ class WebMonitor:
 
     def stop(self):
         self.stop_tunnel()
+        self.stop_local()
         self._stop_lan()
 
     def _stop_lan(self):

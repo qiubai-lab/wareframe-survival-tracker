@@ -36,11 +36,12 @@ for (let i=0;i<=100;i+=2) {
   tick.setAttribute("stroke-width",i%10 ? "1.2" : "1.8");
   $("ticks").append(tick);
 }
-function gauge(value, label, warning) {
+function gauge(value, label, stale=false) {
   const panel = document.querySelector(".oxygen");
   document.querySelector(".reading").classList.toggle("estimated",value!=null && !!state?.estimated);
   panel.classList.toggle("unavailable",value==null);
-  panel.classList.toggle("warning",warning);
+  panel.classList.toggle("stale",stale);
+  panel.classList.toggle("warning",!stale && value!=null && value<=30);
   text("oxygen",value ?? "—");
   text("quality",label);
   $("level").setAttribute("d",arc(value));
@@ -56,24 +57,26 @@ function summary() {
   $("connection").dataset.mode = mode;
   text("mode", offline ? "连接中断" : modes[mode]);
   const alert = offline ? "与桌面端的连接已中断，正在重连。下方保留上次同步的记录。" :
-    s?.storageError ? "桌面端记录写入失败" : "";
+    s?.storageError ? "桌面端记录写入失败" : s?.photoWarning || "";
   $("alert").hidden = !alert;
   text("alert",alert);
   if (!s) {
-    gauge(null,"等待重连",false);
-    text("empty","请检查桌面端的 Web 监控");
+    gauge(null,"等待重连");
+    text("empty","请检查桌面端的网页访问设置");
     return;
   }
   const active = mode === "active";
   const liveValue = offline ? null : s.current;
-  const warning = liveValue != null && liveValue<=30;
-  gauge(liveValue,offline ? "等待重连" : s.status,warning);
-  text("nowLabel",active || mode==="idle" ? "当前氧气" : "最近氧气");
+  const stale = active && liveValue==null && s.lastOxygen!=null;
+  gauge(stale ? s.lastOxygen : liveValue,offline ? "等待重连" : stale ? "暂时无法识别读数" : s.status,stale);
+  text("nowLabel",stale ? "上次氧气" : active || mode==="idle" ? "当前氧气" : "最近氧气");
   text("updated",s.stamp ? "采样于 "+s.stamp.slice(-8) : "等待采样");
   text("interval","每 "+s.interval+" 秒采样");
   text("average",pct(s.average==null ? null : s.average.toFixed(1)));
   text("low",pct(s.low)); text("high",pct(s.high));
   text("mission",s.timer || "—"); text("elapsed",fmt(s.elapsed));
+  $("mission").classList.toggle("estimated",!!s.timerEstimated);
+  $("mission").title = s.timerEstimated ? "按采样步长估算，等待识别恢复" : "";
   text("count",s.count.toLocaleString("zh-CN")+" 个");
   text("interpolated",s.interpolated.toLocaleString("zh-CN")+" 个");
 }
@@ -284,7 +287,7 @@ function draw() {
     dot(x,y,6,c.panel);dot(x,y,4,p.visitor || p===low ? c.amber:c.accent);
     text("tipTime",fmt(p.t));text("tipValue",sampleValue(p));
     text("tipStatus",(p===low ? "最低点 · ":"")+(p.visitor ? p.visitor+"到访 · ":"")+p.status);
-    text("tipMission","任务 "+(p.mission||"—")+"  ·  "+p.time.slice(-8));
+    text("tipMission","任务 "+(p.mission||"—")+(p.timerReviewed ? "（截图复核）" : "")+"  ·  "+p.time.slice(-8));
     text("tipPhoto",offline ? "等待重连" : !state.sharePhotos ? "桌面端未开启截图共享" :
       p.photo ? "点击或按回车查看截图" : "此时刻未保存截图");
     const tw=$("tip").offsetWidth,th=$("tip").offsetHeight;
@@ -373,13 +376,17 @@ const viewer=$("viewer"), screenImage=$("screen");
 let photoIndex=null;
 function photoHint(){
   const p=data[pinned];
-  $("photoHint").disabled=offline || !p?.photo;
+  $("photoHint").disabled=offline || !state?.sharePhotos || !(p ? p.photo : state.photoCount);
   text("photoText",offline ? "等待重连" : !state?.sharePhotos ? "截图未共享" :
-    p ? p.photo ? "查看截图" : "此处无截图" : state.photoCount ? "点曲线看截图" : "暂无截图");
-  $("photoHint").title=!state?.sharePhotos ? "在桌面端「Web 监控」中开启截图共享" :
-    !state.photoCount ? "在桌面端「监控设置」中开启同步保存游戏截图" : "点击有截图的采样点查看画面";
+    p ? p.photo ? "查看截图" : "此处无截图" : state.photoCount ? "最新截图" : "暂无截图");
+  $("photoHint").title=!state?.sharePhotos ? "在桌面端「设置」的网页访问选项中允许查看截图" :
+    !state.photoCount ? "在桌面端「设置 → 采样与存储」中开启保存游戏截图" :
+    p ? "查看选中时刻的截图" : "从最近一张开始查看全部截图";
 }
-$("photoHint").onclick=()=>openPhoto(pinned);
+$("photoHint").onclick=()=>{
+  if(pinned!=null)return openPhoto(pinned);
+  for(let i=data.length-1;i>=0;i--)if(data[i].photo)return openPhoto(i);
+};
 function neighbor(step){
   for(let i=photoIndex+step;i>=0 && i<data.length;i+=step) if(data[i].photo)return i;
   return null;
@@ -388,8 +395,10 @@ function caption(){
   const p=data[photoIndex];
   if(!p)return;
   text("photoStamp",p.time);
+  text("photoUsage","共 "+state.photoCount.toLocaleString("zh-CN")+" 张 · "+state.photoSize+
+       " · 约 "+state.photoRate+"/小时");
   text("photoOxygen","氧气 "+sampleValue(p));
-  text("photoClock","任务 "+(p.mission||"—"));
+  text("photoClock","任务 "+(p.mission||"—")+(p.timerReviewed ? "（截图复核）" : ""));
   text("photoDetail",["监控 "+fmt(p.t),p.status,p.visitor ? p.visitor+"到访" : ""].filter(Boolean).join(" · "));
   $("prevPhoto").disabled=neighbor(-1)==null;
   $("nextPhoto").disabled=neighbor(1)==null;
@@ -472,8 +481,8 @@ function apply(s){
     if(lowIndex!=null && lowIndex>=s.offset)lowIndex=null;
   }
   const before=visits.length;
-  for (const [t,v,status,mission,time,visitor,photo] of s.samples) {
-    const p={t,v,status,mission,time,visitor,photo,index:data.length,interpolated:status==="前后插值估算"};
+  for (const [t,v,status,mission,time,visitor,photo,timerReviewed] of s.samples) {
+    const p={t,v,status,mission,time,visitor,photo,timerReviewed,index:data.length,interpolated:status==="前后插值估算"};
     data.push(p);
     if(v!=null && (lowIndex==null || v<data[lowIndex].v))lowIndex=p.index;
     if(visitor)visits.push(p);

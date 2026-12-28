@@ -12,7 +12,10 @@ from detector import Detector, Reading
 from mission_time import MissionClock
 from recording import QUALITY
 from visitors import identify
-from windows import Window, find_game, window_info
+from windows import Window, resolve_window
+
+
+WINDOW_LOST = "抓取窗口已关闭"
 
 
 @dataclass
@@ -42,8 +45,9 @@ def encode_image(frame, quality):
 
 
 class Monitor:
-    def __init__(self, publish, quality=None, interval=INTERVAL):
+    def __init__(self, publish, quality=None, interval=INTERVAL, *, target):
         self.publish = publish
+        self.target = target
         self.interval = interval
         self.quality = quality
         self.clock = MissionClock()
@@ -68,18 +72,21 @@ class Monitor:
                                 timestamp=time.monotonic()))
             self.state = status
 
+    def _lost(self):
+        self.window = None
+        self.paused.set()
+        self._waiting(WINDOW_LOST, "请重新选择抓取窗口")
+
     def step(self, now):
         if self.paused.is_set():
             self._waiting("监控已暂停")
             return
 
         previous = self.window
-        current = window_info(previous.hwnd) if previous else None
-        if not current or current.title != previous.title:
-            current = find_game()
+        current = resolve_window(self.target)
         self.window = current
         if current is None:
-            self._waiting("等待游戏启动")
+            self._lost()
             return
         if current.minimized:
             self._waiting("窗口已最小化")
@@ -87,7 +94,8 @@ class Monitor:
         if current.width < 160 or current.height < 100:
             self._waiting("游戏窗口过小")
             return
-        if previous is None or previous != current or self.state == "监控已暂停":
+        if (previous is None or (previous.width, previous.height) != (current.width, current.height)
+                or self.state == "监控已暂停"):
             self._waiting("正在定位界面")
 
         if now < self.next_sample:
@@ -114,7 +122,11 @@ class Monitor:
                 pass  # A failed encoding must not drop the oxygen reading.
         if self.paused.is_set() or self.stop.is_set():
             return
-        if window_info(current.hwnd) != current:
+        latest = resolve_window(current)
+        if latest is None:
+            self._lost()
+            return
+        if latest.minimized or (latest.width, latest.height) != (current.width, current.height):
             self._waiting("正在定位界面")
             return
         self.state = result.status
@@ -131,7 +143,7 @@ class Monitor:
                     self.step(time.monotonic())
                 except Exception as exc:
                     # Closing the game or switching display modes can invalidate
-                    # a live D3D resource. Never leave a stale number on screen.
+                    # a live D3D resource. Report the gap to the dashboard.
                     self._waiting("捕获失败，自动重试", str(exc)[:120])
                 delay = self.next_sample - time.monotonic()
                 self.stop.wait(min(.3, delay) if delay > 0 else .3)

@@ -10,7 +10,7 @@ import cv2 as cv
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from chart import bounds, segments
+from chart import oxygen_y, recent_window, segments
 from detector import Reading
 from monitor import Update
 from recording import (ABNORMAL_DROP, FIELDS, INTERPOLATED, LEGACY, WITH_PHOTOS,
@@ -225,11 +225,40 @@ class SessionTests(unittest.TestCase):
         now.return_value = 40
         rec.close()
 
-    def test_chart_range_contains_data(self):
-        for low in range(101):
-            for high in range(low,101):
-                bottom,top = bounds([low,high])
-                self.assertTrue(0 <= bottom <= low <= high <= top <= 100)
+    def test_desktop_plot_fixed_scale_and_rolling_window(self):
+        self.assertEqual([oxygen_y(v, 88) for v in (100, 75, 50, 25, 0)], [0, 22, 44, 66, 88])
+        self.assertEqual(recent_window([], 0), (0, 0, []))
+        points = [Point(t, "", 93, "", "") for t in (0, 5, 5.5, 8.5, 901, 905.5)]
+        self.assertEqual(recent_window(points[:3], 6), (0, 6, points[:3]))
+        start, end, tail = recent_window(points, 905.5)
+        self.assertEqual((start, end, tail), (5.5, 905.5, points[2:]))
+        self.assertEqual([len(s) for s in segments(tail)], [2, 2])
+        self.assertEqual(recent_window(points, 1806)[2], [])
+
+    def test_compact_duration_rollover(self):
+        for seconds, result in ((0, "00:00"), (66, "01:06"), (3599.9, "59:59"),
+                                (3600, "01:00:00"), (1070*60+10, "17:50:10"), (360000, "100:00:00")):
+            self.assertEqual(duration(seconds, compact=True), result)
+        self.assertEqual(duration(66), "00:01:06")
+
+    def test_desktop_average_uses_cumulative_counts_once_a_minute(self):
+        rec = self.data
+        self.assertIsNone(rec.minute_average(0))
+        rec._add(Point(1, "", 98, "", "数字识别"))
+        self.assertEqual(rec.minute_average(1), 98)
+        rec._add(Point(4, "", 9, "", "数字识别"))
+        rec._add(Point(7, "", 94, "", "数字识别"))
+        self.assertEqual((rec.low, rec.count, rec.interpolated), (94, 3, 1))
+        self.assertEqual(rec.minute_average(59.99), 98)
+        # No iteration or indexing of the history is needed for the snapshot.
+        with patch.object(rec, "points", None):
+            self.assertEqual(rec.minute_average(60), 96)
+        self.assertEqual(rec.minute_average(120), 96)
+        rec._add(Point(122, "", 80, "", "数字识别"))
+        self.assertEqual(rec.low, 80)
+        self.assertEqual(rec.minute_average(126), 96)
+        self.assertEqual(rec.minute_average(126, final=True), 92)
+        self.assertIsNone(Recording().minute_average(66))
 
     def test_storage_error_keeps_data(self):
         rec = self.data
