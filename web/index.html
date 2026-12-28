@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>WF Monitor · 氧气监控</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/monitor.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+  <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></symbol>
+  <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 5 16 3-8h4"/></symbol>
+  <symbol id="watch" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m0 8 3-4m3-2 2-2"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="target" viewBox="0 0 24 24"><path d="m12 2 10 10-10 10L2 12Z"/><path d="m12 8 4 4-4 4-4-4Z"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h4"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="camera" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="focus" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4M12 6v10m-4-4 4 4 4-4"/></symbol>
+  <symbol id="latestIcon" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m7-12 6 6-6 6M21 5v14"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="mask" viewBox="0 0 24 24"><path d="M12 2 5 7l-2 6 4-1 1 6 4 4 4-4 1-6 4 1-2-6Z"/><path d="m7 9 5 3 5-3m-5 3v5"/></symbol>
+</svg>
+<header>
+  <div class="wrap bar">
+    <div class="brand"><img src="/icon.svg" width="36" height="36" alt="">WF Monitor</div>
+    <h1>氧气监控</h1>
+    <div id="connection" role="status"><i></i><span id="mode">连接中</span></div>
+    <span class="update" id="updated">等待同步</span>
+    <button id="theme" class="tool" aria-label="切换浅色主题" title="切换主题"><svg><use href="#sun"/></svg></button>
+    <button id="fullscreen" class="tool" aria-label="全屏显示" title="全屏显示"><svg><use href="#expand"/></svg></button>
+  </div>
+</header>
+<main class="wrap">
+  <div id="alert" role="status" hidden></div>
+  <div class="grid">
+    <section class="panel oxygen" aria-label="氧气概览">
+      <div class="dial">
+        <svg viewBox="0 0 290 246" aria-hidden="true">
+          <defs><linearGradient id="arc" x2="100%" y2="0%"><stop stop-color="var(--arc-start)"/><stop offset="1" stop-color="var(--accent)"/></linearGradient></defs>
+          <g id="ticks"></g>
+          <path class="track" id="track"/>
+          <path class="track" id="level" stroke="url(#arc)"/>
+          <circle id="needle" r="5"/>
+        </svg>
+        <div class="center">
+          <h2 id="nowLabel">当前氧气</h2>
+          <div class="reading"><span id="oxygen">—</span><small>%</small></div>
+          <span id="quality">正在连接</span>
+        </div>
+      </div>
+      <div class="stats">
+        <div><span>平均氧气</span><strong id="average">—</strong></div>
+        <div><button id="lowStat" title="在曲线上定位最低氧气" disabled><span>最低氧气</span><strong id="low">—</strong></button></div>
+        <div><span>最高氧气</span><strong id="high">—</strong></div>
+      </div>
+    </section>
+    <section class="panel trend">
+      <div class="heading">
+        <h2><svg><use href="#pulse"/></svg>氧气变化</h2>
+        <div class="ranges" role="group" aria-label="曲线时间范围">
+          <button data-range="60">1 分钟</button><button data-range="300" aria-pressed="true">5 分钟</button><button data-range="900">15 分钟</button><button data-range="0">全程</button>
+        </div>
+      </div>
+      <div class="chart-tools">
+        <button id="locateLow" disabled><svg><use href="#focus"/></svg>定位最低点</button>
+        <button id="latest" disabled><svg><use href="#latestIcon"/></svg>回到最新</button>
+        <span id="panHint"></span>
+        <button id="photoHint" disabled><svg><use href="#camera"/></svg><span id="photoText">游戏截图</span></button>
+      </div>
+      <div class="plot" id="plot">
+        <canvas id="graph" tabindex="0" aria-label="氧气曲线，左右拖动浏览，左右方向键切换读数，回车查看截图，Esc 关闭详情"></canvas>
+        <div id="empty">正在连接桌面端…</div>
+        <div id="tip" role="status" hidden><div><b id="tipTime"></b><strong id="tipValue"></strong></div><div id="tipStatus"></div><div id="tipMission"></div><div id="tipPhoto"></div></div>
+      </div>
+      <input type="range" id="timeline" min="0" step="any" aria-label="拖动浏览监控时段" hidden>
+      <div class="legend">
+        <span><i class="line"></i>氧气</span>
+        <span><i class="dash"></i>插值估算</span>
+        <span><i class="diamond"></i>追随者到访</span>
+        <span id="interval"></span>
+      </div>
+    </section>
+    <section class="panel session">
+      <h2><svg><use href="#list"/></svg>任务信息</h2>
+      <div class="times">
+        <div><span><svg><use href="#watch"/></svg>挂机时长</span><strong id="mission">—</strong></div>
+        <div><span><svg><use href="#clock"/></svg>监控时长</span><strong id="elapsed">—</strong></div>
+      </div>
+      <div class="info"><span>有效读数</span><b id="count">—</b></div>
+      <div class="info"><span>插值估算</span><b id="interpolated">—</b></div>
+    </section>
+    <section class="panel visitors">
+      <div class="heading">
+        <h2><svg><use href="#target"/></svg>追随者到访 <small id="visits">0 次</small></h2>
+        <div id="pages" hidden>
+          <button id="back" class="tool" aria-label="上一页"><svg><use href="#prev"/></svg></button>
+          <span id="page"></span>
+          <button id="forward" class="tool" aria-label="下一页"><svg><use href="#next"/></svg></button>
+        </div>
+      </div>
+      <div class="table-head visit"><span>追随者</span><span>任务时间</span><span>监控时长</span><span>氧气</span><span>到访时间</span></div>
+      <div id="events"></div>
+      <div id="noEvents"><svg><use href="#target"/></svg>暂无追随者到访</div>
+    </section>
+  </div>
+</main>
+<dialog id="viewer" aria-labelledby="photoTitle">
+  <div class="heading">
+    <h2 id="photoTitle"><svg><use href="#camera"/></svg>游戏截图</h2>
+    <span id="photoStamp"></span>
+    <button id="closePhoto" class="tool" aria-label="关闭截图" autofocus><svg><use href="#close"/></svg></button>
+  </div>
+  <div class="frame">
+    <span id="photoMessage" role="status"></span>
+    <img id="screen" alt="采样时的游戏画面" hidden>
+  </div>
+  <div class="photo-footer">
+    <button id="prevPhoto" class="tool" aria-label="上一张截图" title="上一张截图"><svg><use href="#prev"/></svg></button>
+    <div aria-live="polite"><div><strong id="photoOxygen"></strong><span id="photoClock"></span></div><span id="photoDetail"></span></div>
+    <button id="nextPhoto" class="tool" aria-label="下一张截图" title="下一张截图"><svg><use href="#next"/></svg></button>
+  </div>
+</dialog>
+</body>
+</html>
