@@ -87,6 +87,9 @@ def check():
             assert picker.c.itemcget("pid", "text") == "202"
             web.assert_not_called()
             capture.assert_not_called()
+        # Upgrading with LAN enabled in web.json must still enter a local-only dashboard.
+        (Path(tmp)/"web.json").write_text(
+            '{"enabled":true,"host":"127.0.0.1","port":3313,"share_photos":true}', encoding="utf-8")
         app = picker.confirm()
         root.update()
         assert not errors, errors
@@ -95,6 +98,11 @@ def check():
         assert app.c.winfo_ismapped() and not picker.c.winfo_exists()
         capture.assert_not_called()
         try:
+            assert not app.web.server and not app.web.error
+            app.configure("lan")
+            lan = app.preferences.pages["lan"]
+            assert not lan.enabled.get() and lan.port.get() == "3313" and lan.photos.get()
+            app.preferences.close()
             for name in NAMES:
                 app.recording.visits = [Point(0, "", 90, name, "")]*999
                 app.render()
@@ -133,10 +141,9 @@ def check():
             capture.assert_called_with(game.hwnd, 1)
             assert app.monitor.quality is None and not rec.photos
             app.finish()
-            rec.timers_reviewed = 2
             app.show_history(rec)
             assert "target" in app.buttons
-            assert app.c.itemcget("detail", "text") == "已恢复 2 处计时"
+            assert app.c.itemcget("detail", "text") == "2 个读数"
             app.start()
             wait_for(lambda: app.recording.count == 1)
             assert app.recording is not rec and app.recording.interval == 2

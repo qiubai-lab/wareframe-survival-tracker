@@ -289,7 +289,7 @@ function draw() {
     dot(x,y,6,c.panel);dot(x,y,4,p.visitor || p===low ? c.amber:c.accent);
     text("tipTime",fmt(p.t));text("tipValue",sampleValue(p));
     text("tipStatus",(p===low ? "最低点 · ":"")+(p.visitor ? p.visitor+"到访 · ":"")+p.status);
-    text("tipMission","任务 "+(p.mission||"—")+(p.timerReviewed ? "（截图复核）" : "")+"  ·  "+p.time.slice(-8));
+    text("tipMission","任务 "+(p.mission||"—")+"  ·  "+p.time.slice(-8));
     text("tipPhoto",offline ? "等待重连" : !state.sharePhotos ? "桌面端未开启截图共享" :
       p.photo ? "点击或按回车查看截图" : "此时刻未保存截图");
     const tw=$("tip").offsetWidth,th=$("tip").offsetHeight;
@@ -400,7 +400,7 @@ function caption(){
   text("photoUsage","共 "+state.photoCount.toLocaleString("zh-CN")+" 张 · "+state.photoSize+
        " · 约 "+state.photoRate+"/小时");
   text("photoOxygen","氧气 "+sampleValue(p));
-  text("photoClock","任务 "+(p.mission||"—")+(p.timerReviewed ? "（截图复核）" : ""));
+  text("photoClock","任务 "+(p.mission||"—"));
   text("photoDetail",["监控 "+fmt(p.t),p.status,p.visitor ? p.visitor+"到访" : ""].filter(Boolean).join(" · "));
   $("prevPhoto").disabled=neighbor(-1)==null;
   $("nextPhoto").disabled=neighbor(1)==null;
@@ -483,8 +483,8 @@ function apply(s){
     if(lowIndex!=null && lowIndex>=s.offset)lowIndex=null;
   }
   const before=visits.length;
-  for (const [t,v,status,mission,time,visitor,photo,timerReviewed] of s.samples) {
-    const p={t,v,status,mission,time,visitor,photo,timerReviewed,index:data.length,interpolated:status==="前后插值估算"};
+  for (const [t,v,status,mission,time,visitor,photo] of s.samples) {
+    const p={t,v,status,mission,time,visitor,photo,index:data.length,interpolated:status==="前后插值估算"};
     data.push(p);
     if(v!=null && (lowIndex==null || v<data[lowIndex].v))lowIndex=p.index;
     if(visitor)visits.push(p);

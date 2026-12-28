@@ -3,6 +3,7 @@ import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -88,7 +89,7 @@ class LongTimerTests(unittest.TestCase):
         frame = timed_frame("1022:73")
         self.assertIsNone(clock.recognize(frame, Detector().read(frame).anchor))
 
-    def test_sqlite_timer_recovery_with_valid_oxygen_and_visit(self):
+    def test_sqlite_timer_and_visit_use_stored_values_without_opening_photos(self):
         with TemporaryDirectory() as tmp:
             rec = Recording(Path(tmp))
             rec._write(Point(0, "10:00:00", 95, "", "数字识别", "999:59"))
@@ -102,29 +103,27 @@ class LongTimerTests(unittest.TestCase):
             rec._write(Point(18, "10:00:18", 91, "", "数字识别"), snapshot=b"not an image")
             rec.close()
             before = rec.path.read_bytes()
-            updates = []
-            replay = Recording.load(rec.path, progress=lambda i, n: updates.append((i, n)))
+            with (patch("numpy.fromfile", side_effect=AssertionError),
+                  patch("cv2.imdecode", side_effect=AssertionError),
+                  patch.object(MissionClock, "recognize", side_effect=AssertionError)):
+                replay = Recording.load(rec.path)
             self.assertEqual([p.game_time for p in replay.points],
-                             ["999:59", "1000:02", "", "1000:08", "1000:11", "", ""])
+                             ["999:59", "", "", "", "1000:11", "", ""])
             self.assertEqual([p.value for p in replay.points], [95, 93, 93, 93, 93, 92, 91])
-            self.assertEqual(replay.visits[0].game_time, "1000:02")
+            self.assertEqual(replay.visits[0].game_time, "")
             self.assertEqual(replay.photos[0].status, "数字识别")
-            self.assertEqual((replay.reviewed, replay.timers_reviewed), (0, 2))
-            self.assertEqual(updates[-1], (4, 4))
+            self.assertEqual(replay.photo_bytes, rec.photo_bytes)
             self.assertEqual(rec.path.read_bytes(), before)
             feed = WebFeed(False)
             feed.publish("history", replay, Update("历史回放"), Settings())
             stats = feed.snapshot()
             self.assertEqual(stats["timer"], "1000:11")
-            self.assertEqual(stats["samples"][1][3], "1000:02")
-            self.assertEqual(stats["samples"][1][6:], (False, True))
-            self.assertFalse(stats["samples"][4][7])
-            cancelled = []
-            result = Recording.load(rec.path, cancelled=lambda: bool(cancelled),
-                                    progress=lambda i, n: cancelled.append(i))
+            self.assertEqual(stats["samples"][1][3], "")
+            self.assertFalse(stats["samples"][1][6])
+            result = Recording.load(rec.path, cancelled=iter([False, True]).__next__)
             self.assertIsNone(result)
 
-    def test_csv_recovery_legacy_missing_files_and_pause(self):
+    def test_csv_unchanged_with_readable_and_missing_photos(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             csv_path = root / "监控记录.csv"
@@ -142,7 +141,8 @@ class LongTimerTests(unittest.TestCase):
                     writer.writerow(["", i*3, "" if i == 1 else 96, "", status, "", "", timer,
                                      "", path, 0, 3])
             before = csv_path.read_bytes()
-            replay = Recording.load(csv_path)
-            self.assertEqual([p.game_time for p in replay.points], ["01:44", "", "12345:56", ""])
-            self.assertEqual(replay.timers_reviewed, 1)
+            with patch("numpy.fromfile", side_effect=AssertionError):
+                replay = Recording.load(csv_path)
+            self.assertEqual([p.game_time for p in replay.points], ["01:44", "", "", ""])
+            self.assertEqual(len(replay.photos), 2)
             self.assertEqual(csv_path.read_bytes(), before)

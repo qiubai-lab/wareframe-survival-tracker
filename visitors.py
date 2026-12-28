@@ -14,12 +14,17 @@ NAMES = ("焦虑", "怨恨", "躁狂", "苦难", "折磨", "暴力")
 @lru_cache
 def glyphs():
     fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-    templates = []
+    faces = []
     for file in ("simhei.ttf", "msyh.ttc"):
         try:
-            font = ImageFont.truetype(str(fonts / file), 32)
+            faces.append(ImageFont.truetype(str(fonts / file), 32))
         except OSError:
             continue
+    if len(faces) == 1:
+        # At small HUD sizes, hinted strokes differ from a downscaled 32 px glyph.
+        faces.append(faces[0].font_variant(size=15))
+    templates = []
+    for font in faces:
         for name in NAMES:
             im = Image.new("L", (96, 64))
             ImageDraw.Draw(im).text((0, 0), name, font=font, fill=255)

@@ -11,12 +11,9 @@ import sqlite3
 from pathlib import Path
 import time
 
-import cv2 as cv
-import numpy as np
-from detector import Detector
 from capture import INTERVAL
 from visitors import NAMES
-from mission_time import MissionClock, clock_seconds
+from mission_time import clock_seconds
 
 
 LEGACY = ("本地时间", "监控秒数", "氧气百分比", "追随者到访", "识别状态", "数字", "圆环")
@@ -109,8 +106,6 @@ def storage_size(size):
 
 
 INTERPOLATED = "前后插值估算"
-REVIEWED = "截图复核估算"
-OXYGEN_REVIEW = {"暂时无法确认读数", "读数冲突，等待复核", "等待生存任务"}
 ABNORMAL_DROP = "下降异常，待插值"
 SECONDS_PER_PERCENT = 1.5  # Survival life support drains 40 percentage points per minute.
 BREAKS = {"采样结束", "窗口已最小化", "等待游戏启动", "正在定位界面",
@@ -127,7 +122,6 @@ class Point:
     game_time: str = ""
     photo: str = ""
     size: int = 0
-    timer_reviewed: bool = False
 
     @property
     def label(self):
@@ -169,46 +163,6 @@ def history_rows(path):
         yield WITH_PHOTOS, rows, interval
 
 
-def review_frame(directory, point, original_ring, detector, clock):
-    """Read a saved frame once. Timer and oxygen recovery are independent."""
-    try:
-        path = (directory/point.photo).resolve()
-        if not path.is_relative_to(directory.resolve()) or not path.is_file():
-            return
-        frame = cv.imdecode(np.fromfile(path, np.uint8), cv.IMREAD_COLOR)
-        if frame is None:
-            return
-        result = detector.read(frame)
-        if not point.game_time:
-            timer = clock.recognize(frame, result.anchor, point.seconds)
-            point.game_time = clock.confirm(timer, point.seconds) or ""
-            point.timer_reviewed = bool(point.game_time)
-        if point.value is not None or point.status not in OXYGEN_REVIEW:
-            return
-        if point.status == "等待生存任务":
-            # v3.1 and earlier never looked for the alternate Survival label.
-            if result.anchor is None or result.anchor.template == "label":
-                return
-            if result.value is not None:
-                point.value, point.status = result.value, REVIEWED
-            return
-        if result.value is None:
-            return
-        if original_ring:
-            original = float(original_ring)
-            if not (0 < original < 100 and result.arc_confirmed
-                    and abs(original-result.ring) <= 2):
-                return
-            point.value = int(original)
-        elif result.status == "双重校验通过":
-            point.value = result.value
-        else:
-            return
-        point.status = REVIEWED
-    except (OSError, ValueError, RuntimeError, cv.error):
-        return
-
-
 class Recording:
     def __init__(self, directory=HISTORY, limit_mb=0, interval=INTERVAL):
         self.directory = directory
@@ -235,7 +189,7 @@ class Recording:
         self._last_game_seconds = None
         self._timer_index = None
         self._pending = []
-        self.interpolated = self.reviewed = self.timers_reviewed = 0
+        self.interpolated = 0
 
     def elapsed(self, now=None):
         if self._started is None:
@@ -275,10 +229,21 @@ class Recording:
     def _count(self, p):
         self.count += 1
         self.interpolated += int(p.status == INTERPOLATED)
-        self.reviewed += int(p.status == REVIEWED)
         self.total += p.value
         self.low = min(self.low, p.value) if self.low is not None else p.value
         self.high = max(self.high, p.value) if self.high is not None else p.value
+
+    def _append(self, p):
+        """Index an accepted sample without changing its stored values or status."""
+        self.points.append(p)
+        if p.photo:
+            self.photos.append(p)
+            self.photo_bytes += p.size
+        if p.visitor:
+            self.visits.append(p)
+        if p.value is not None:
+            self.latest_oxygen = p
+            self._count(p)
 
     def _add(self, p):
         # Pending points are shared by the graph, screenshots and visit list.
@@ -304,21 +269,14 @@ class Recording:
             if left.value-p.value > math.ceil(elapsed / SECONDS_PER_PERCENT) + 1:
                 p.value, p.status = None, ABNORMAL_DROP
 
-        self.points.append(p)
-        self.timers_reviewed += int(p.timer_reviewed)
-        if p.photo:
-            self.photos.append(p)
-            self.photo_bytes += p.size
-        if p.visitor:
-            self.visits.append(p)
+        self._append(p)
         if p.value is None:
             if self._left is not None:
                 self._pending.append((len(self.points), p))
             return []
         # Keep the last accepted reading for display across capture gaps.
         # Only _left is eligible for interpolation and resets at a break.
-        self.latest_oxygen = self._left = p
-        self._count(p)
+        self._left = p
         pending, self._pending = self._pending, []
         if not pending or p.seconds <= left.seconds:
             return []
@@ -335,7 +293,8 @@ class Recording:
             return
         try:
             if self.db is None:
-                folder = self.directory / datetime.now().strftime("生存_%Y%m%d_%H%M%S_%f")
+                # Windows strftime encodes its format using the system locale.
+                folder = self.directory / f"生存_{datetime.now():%Y%m%d_%H%M%S_%f}"
                 folder.mkdir(parents=True)
                 self.path = folder / "监控记录.sqlite3"
                 self.db = sqlite3.connect(self.path, timeout=.5)
@@ -419,12 +378,10 @@ class Recording:
             self.db = None
 
     @classmethod
-    def load(cls, path, cancelled=None, progress=None):
+    def load(cls, path, cancelled=None):
+        """Replay the saved samples verbatim. Corrections run only during live capture."""
         obj = cls()
         obj.path = Path(path)
-        # Release the database read lock before potentially lengthy screenshot OCR.
-        samples = []
-        total = 0
         with history_rows(obj.path) as (header, rows, interval):
             obj.interval = interval
             for row in rows:
@@ -434,7 +391,7 @@ class Recording:
                     row.extend(["", "", "", "0"])
                 if header == FIELDS:
                     obj.interval = parse_interval(row.pop())
-                stamp, seconds, oxygen, name, status, _, ring, game_time, _, photo, size = row
+                stamp, seconds, oxygen, name, status, _, _, game_time, _, photo, size = row
                 if game_time:
                     clock_seconds(game_time)
                 if not isinstance(photo, str) or (photo and not PHOTO_NAME.fullmatch(photo)):
@@ -446,37 +403,5 @@ class Recording:
                         (v is not None and not 0 <= v <= 100) or (name and name not in NAMES)):
                     raise ValueError("记录中的时间、读数或名称无效")
                 obj._elapsed = t
-                point = Point(t, stamp, v, name, status, game_time, photo, int(size))
-                if status == INTERPOLATED:
-                    # An old interpolation may itself have used a misread endpoint.
-                    # Rebuild it from accepted observations, never use it as evidence.
-                    point.value, point.status = None, "待插值"
-                review = bool(photo and (not game_time or (v is None and status in OXYGEN_REVIEW)))
-                samples.append((point, ring, review, obj.interval))
-                total += int(review)
-
-        detector = Detector() if total else None
-        clock = MissionClock() if total else None
-        done = 0
-        for point, ring, review, interval in samples:
-            if cancelled and cancelled():
-                return None
-            obj.interval = interval
-            if clock:
-                # Trust recorded timestamps, but do not carry a previous mission's
-                # clock across pauses or disconnected stretches.
-                if (point.status in BREAKS or
-                        (obj.points and point.seconds-obj.points[-1].seconds > gap_limit(obj.interval))):
-                    clock.last = clock.pending = None
-                if point.game_time:
-                    clock.last = clock_seconds(point.game_time), point.seconds
-                    clock.pending = None
-            if review:
-                if progress:
-                    progress(done, total)
-                review_frame(obj.path.parent, point, ring, detector, clock)
-                done += 1
-            obj._add(point)
-        if progress and total:
-            progress(done, total)
+                obj._append(Point(t, stamp, v, name, status, game_time, photo, int(size)))
         return obj

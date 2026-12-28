@@ -64,7 +64,7 @@ class Dashboard:
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def update_title(self):
-        title = "WF Monitor  ·  氧气监控  v7.6"
+        title = "WF Monitor  ·  氧气监控  v7.6.1"
         if self.target:
             name = " ".join(self.target.title.split())
             title += "  ·  " + (name[:23]+"…" if len(name)>24 else name)
@@ -214,12 +214,9 @@ class Dashboard:
 
     @staticmethod
     def replay_status(recording):
-        count = recording.reviewed + recording.interpolated
         status = "历史回放"
-        if count:
-            status += f" · 氧气补全 {count} 点"
-        if recording.timers_reviewed:
-            status += f" · 恢复 {recording.timers_reviewed} 处计时"
+        if recording.interpolated:
+            status += f" · 已插值 {recording.interpolated} 点"
         return Update(status)
 
     def show_history(self, recording):
@@ -316,11 +313,11 @@ class Dashboard:
         tid = c.label(44, 28, self.status, 14, status_color, bold=True)
         pos = c.bbox(tid)[2]/c.scale + 14
         c.line(pos, 21, pos, 35)
-        note = f"已恢复 {rec.timers_reviewed} 处计时" if rec.timers_reviewed else f"每 {step:g} 秒采样"
         can_switch = self.target is not None and not live
         if can_switch:
             self.button("target", pos+5, 10, 104, 36, "切换窗口", self.select_target, "window")
         else:
+            note = f"每 {step:g} 秒采样"
             if not self.target and self.mode != "history":
                 note = "请重新选择窗口" if paused else "未选择抓取窗口"
             c.label(pos+15, 28, warning or note, 13, AMBER if warning else MUTED)
@@ -355,9 +352,8 @@ class Dashboard:
             detail = "抓取窗口已关闭"
         elif stale:
             detail = "暂时无法识别读数"
-        elif can_switch and (warning or rec.timers_reviewed):
-            detail = warning or note
-            detail_color = AMBER if warning else MUTED
+        elif can_switch and warning:
+            detail, detail_color = warning, AMBER
         elif not live:
             detail = "等待采样" if idle else f"{rec.count:,} 个读数"
         c.label(110, 182, detail, 12, detail_color, "center", tags="detail")

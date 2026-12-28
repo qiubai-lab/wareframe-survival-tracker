@@ -1,5 +1,5 @@
 """Read-only desktop, LAN and temporary remote dashboards with independent permissions."""
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 import json
@@ -40,14 +40,16 @@ class WebConfig:
     @classmethod
     def load(cls, path):
         try:
-            return cls(**json.loads(path.read_text(encoding="utf-8")))
+            # Older versions persisted the on/off switch. Listening is now opt-in per launch.
+            saved = cls(**json.loads(path.read_text(encoding="utf-8")))
+            return replace(saved, enabled=False)
         except (TypeError, ValueError, OSError):
             return cls()
 
     def save(self, path):
         path.parent.mkdir(exist_ok=True, parents=True)
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(asdict(self)), encoding="utf-8")
+        temp.write_text(json.dumps(asdict(replace(self, enabled=False))), encoding="utf-8")
         temp.replace(path)
 
     def urls(self):
@@ -110,7 +112,7 @@ class WebFeed:
                 if has_photo:
                     self.photos[len(self.rows)] = (directory, p.photo)
                 self.rows.append((round(p.seconds, 3), p.value, p.status, p.game_time, p.stamp,
-                                  p.visitor, has_photo, p.timer_reviewed))
+                                  p.visitor, has_photo))
                 if p.game_time:
                     self.timer = p.game_time
                 if p.status != "采样结束":
@@ -300,10 +302,6 @@ class WebMonitor:
         self.server = None
         self.error = ""
         self.config = WebConfig.load(path)
-        try:
-            self._start(self.config)
-        except OSError as exc:
-            self.error = str(exc)
 
     def _start(self, config):
         if config.enabled:

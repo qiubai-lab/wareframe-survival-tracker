@@ -48,7 +48,7 @@ def publish(mode):
   r._write(Point(3,'2026-01-01 20:04:12',reading.value,'焦虑',reading.status),reading.digits,reading.ring,photo)
   r.close()
   history=Recording.load(r.path)
-  assert history.timers_reviewed==1 and history.visits[0].game_time==timer
+  assert history.visits[0].game_time=="" and history.photos[0].value==97
   assert (r.path.parent/history.photos[0].photo).read_bytes()==photo
   feed.publish('history',history,Update('历史回放'),Settings())
   return
@@ -243,13 +243,13 @@ try{
  assert(await start()<orig);
  assert(!await page.locator('#viewer').isVisible());
  child.stdin.write("sample\n");
- await page.waitForFunction(()=>document.querySelector('#mission').textContent==='03:30',null,{timeout:4000});
+ await page.waitForFunction(()=>document.querySelector('#mission').textContent==='03:27',null,{timeout:4000});
  await page.locator('#locateLow').tap();
  await page.locator('#tip').waitFor({state:'visible'});
  assert.equal(await page.locator('#tipValue').textContent(),'97%');
  await page.locator('#photoHint').tap();
  await loaded();
- assert.equal(await page.locator('#photoClock').textContent(),'任务 03:30（截图复核）');
+ assert.equal(await page.locator('#photoClock').textContent(),'任务 —');
  assert((await src()).endsWith('/1'));
  await snap('mobile-photo');
  await page.setViewportSize({width:1366,height:900});

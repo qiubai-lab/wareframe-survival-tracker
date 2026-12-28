@@ -82,7 +82,7 @@ class MissionClock:
         if second + field_width - 4 <= width and colon(second) >= .60:
             groups.append(2)
         # Match each glyph once across the row, then take peaks in the individual
-        # digit cells. Long recordings can contain thousands of frames to review.
+        # digit cells.
         right = min(width, cx + (len(groups)-1)*field_width)
         matches = [(n, cv.matchTemplate(strokes[:, :right], ref, cv.TM_CCOEFF_NORMED).max(axis=0))
                    for n, ref in self.glyphs]

@@ -58,7 +58,7 @@ class StorageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     s.save(cfg)
 
-    def test_bright_frame_review_and_configurable_step(self):
+    def test_bright_frame_live_only_and_configurable_step(self):
         bright = np.load(Path(__file__).with_name("bright_hud.npz"))["hud"]
         f = np.zeros((821,1232,3), np.uint8)
         f[177:313,:136] = bright
@@ -78,12 +78,13 @@ class StorageTests(unittest.TestCase):
             rec.pause()
             rec.close()
             raw=rec.path.read_bytes()
-            review=Recording.load(rec.path)
-            self.assertEqual(review.interval,10)
-            self.assertEqual(review.reviewed,1)
-            self.assertEqual(review.photos[0].label,"≈79%")
+            with patch("cv2.imdecode", side_effect=AssertionError):
+                replay = Recording.load(rec.path)
+            self.assertEqual(replay.interval,10)
+            self.assertEqual(replay.photos[0].label,"—")
+            self.assertEqual(replay.photos[0].game_time,"68:47")
             self.assertEqual(rec.path.read_bytes(),raw)
-            self.assertEqual(len(list(segments(review.points,review.interval))),1)
+            self.assertEqual(len(list(segments(replay.points,replay.interval))),1)
 
     def test_encoding_options(self):
         frame = np.random.default_rng(7).integers(0,256,(200,2200,4),dtype=np.uint8)

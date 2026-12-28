@@ -1,5 +1,4 @@
 """Desktop history browser. All filesystem work stays off the Tk event loop."""
-from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -10,7 +9,6 @@ import webbrowser
 
 from dialogs import Dialog
 from history import remove_session, scan
-from mission_time import clock_seconds
 from recording import Recording, duration, storage_size
 from ui import (AMBER, BG, BLUE, DIM, EDGE, MINT, MUTED, NUM, PANEL, TINT, WHITE,
                 Button, Surface, Switch)
@@ -24,16 +22,7 @@ def run_job(kind, args, cancelled, results):
         elif kind == "delete":
             value = remove_session(*args)
         else:
-            percent = -1
-
-            def progress(done, total):
-                nonlocal percent
-                current = done*100//total
-                if current != percent:
-                    percent = current
-                    results.put(("progress", current))
-
-            value = Recording.load(*args, cancelled=cancelled.is_set, progress=progress)
+            value = Recording.load(*args, cancelled=cancelled.is_set)
     except Exception as exc:
         results.put(("error", str(exc)))
     else:
@@ -161,15 +150,11 @@ class HistoryDialog(Dialog):
 
     def poll(self):
         self.poll_id = None
-        while True:
-            try:
-                event, value = self.results.get_nowait()
-            except Empty:
-                self.poll_id = self.win.after(60, self.poll)
-                return
-            if event != "progress":
-                break
-            self.footer.itemconfigure("task", text=f"正在复核截图   {value}%")
+        try:
+            event, value = self.results.get_nowait()
+        except Empty:
+            self.poll_id = self.win.after(60, self.poll)
+            return
         job, self.job = self.job, None
         self.browse.enable(True)
         self.reload.enable(True)
@@ -194,12 +179,6 @@ class HistoryDialog(Dialog):
         self.draw()
 
     def open_replay(self, rec):
-        for i, entry in enumerate(self.entries):
-            if entry.path == rec.path:
-                last = next((p.game_time for p in reversed(rec.points) if p.game_time), "")
-                self.entries[i] = replace(entry, mission=clock_seconds(last) if last else None,
-                                          average=rec.total/rec.count if rec.count else None)
-                break
         try:
             url = self.app.web.history_url(rec, self.app.replay_status(rec), self.app.settings)
             if self.sync_requested and self.app.mode not in ("active", "paused"):
@@ -288,7 +267,7 @@ class HistoryDialog(Dialog):
         f.delete("all")
         if self.job:
             hint = {"scan": "正在读取记录…", "load": "正在加载回放…", "delete": "正在清理记录与截图…"}
-            f.label(8, 28, hint[self.job], 13, MINT, tags="task")
+            f.label(8, 28, hint[self.job], 13, MINT)
             if self.job == "load":
                 Button(f, 586, 9, 104, 38, "取消加载", self.cancel, style="soft")
             return

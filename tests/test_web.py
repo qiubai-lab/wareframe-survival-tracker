@@ -54,11 +54,35 @@ class WebTests(unittest.TestCase):
         self.path.write_text('{"enabled":"false"}')
         self.assertFalse(WebConfig.load(self.path).enabled)
         self.path.write_text('{"enabled":true,"port":3312,"host":"0.0.0.0"}')
-        self.assertEqual(WebConfig.load(self.path),WebConfig(True))
+        self.assertEqual(WebConfig.load(self.path),WebConfig(False))
         with self.assertRaises(ValueError):
             WebConfig(True, share_photos="false")
         sample = "http://192.168.100.200:3312/"
         self.assertEqual(cv.QRCodeDetector().detectAndDecode(np.asarray(address_qr(sample,152)))[0],sample)
+
+    def test_old_enabled_config_never_starts_lan_without_apply(self):
+        old = {"enabled": True, "host": self.config.host, "port": self.config.port,
+               "share_photos": True}
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        with patch("web_monitor.Server", side_effect=AssertionError):
+            web = WebMonitor(self.path)
+        self.addCleanup(web.stop)
+        self.assertEqual(web.config, WebConfig(False, self.config.host, self.config.port, True))
+        self.assertIsNone(web.server)
+        web.start_local()
+        web.publish("active", self.rec, self.live, self.settings)
+        self.assertIsNone(web.server)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), old)
+        web.apply(replace(web.config, enabled=True))
+        self.assertTrue(web.config.enabled)
+        self.assertEqual(web.server.server_port, old["port"])
+        self.assertFalse(json.loads(self.path.read_text(encoding="utf-8"))["enabled"])
+        web.stop()
+        restarted = WebMonitor(self.path)
+        self.addCleanup(restarted.stop)
+        self.assertIsNone(restarted.server)
+        self.assertFalse(restarted.config.enabled)
+        self.assertEqual(restarted.config.port, old["port"])
 
     def test_local_dashboard_is_on_demand_and_independent(self):
         web = self.web
@@ -157,7 +181,7 @@ class WebTests(unittest.TestCase):
 
     def test_routes_and_stop(self):
         self.web.apply(self.config)
-        self.assertEqual(WebConfig.load(self.path),self.config)
+        self.assertEqual(WebConfig.load(self.path),replace(self.config, enabled=False))
         self.web.feed.publish("idle",self.rec,Update("尚未开始"),self.settings)
         for url in ["/","/monitor.js","/style.css","/icon.svg"]:
             code, body = self.request(url)
@@ -191,7 +215,9 @@ class WebTests(unittest.TestCase):
         self.web.stop()
         self.web = WebMonitor(self.path)
         self.addCleanup(self.web.stop)
-        self.assertEqual(self.web.config, conflict)
+        self.assertEqual(self.web.config, replace(conflict, enabled=False))
+        self.assertIsNone(self.web.server)
+        self.web.apply(conflict)
         self.assertEqual(self.request("/")[0],200)
 
     def test_opt_in_photo_by_session_and_sample(self):

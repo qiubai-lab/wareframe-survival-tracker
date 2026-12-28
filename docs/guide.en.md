@@ -25,10 +25,10 @@ WF Monitor runs on 64-bit Windows. Both the desktop panel and web dashboard use 
 
 Open **详细监控** and drag the chart or select **全程** for the entire session. Click **定位最低点** to [jump to the first minimum](web-minimum.png), or select an Acolyte entry to see when it appeared. Orange diamonds mark sightings. Blue dashed lines mark interpolated estimates. **回到最新** returns to live tracking.
 
-- **v7.6** — Select **历史记录** (History), then a row or **打开文件** (Open file). Replays open in a separate local tab by default. When no recording is active or paused, **同步到主面板和已共享的网页** also shows the replay on the main panel and shared pages.
+- **v7.6 and later** — Select **历史记录** (History), then a row or **打开文件** (Open file). Replays open in a separate local tab by default. When no recording is active or paused, **同步到主面板和已共享的网页** also shows the replay on the main panel and shared pages.
 - **v7.5** — Use **历史回放** while idle or after finishing. This switches any shared dashboards to the replay as well. Turn off sharing first to review privately.
 
-Choose **仅查看记录与设置** at startup to access history without opening Warframe. Replays support SQLite and older WF Monitor CSV files. When saved screenshots are available, the app can recheck missing readings without changing the original files.
+Choose **仅查看记录与设置** at startup to access history without opening Warframe. Starting with v7.6.1, replays show the saved SQLite or CSV readings, including gaps and existing estimates. Images load only when you choose to view them. Live capture still checks oxygen drops and interpolates between valid readings.
 
 ## View on a phone
 
@@ -37,7 +37,9 @@ Choose **仅查看记录与设置** at startup to access history without opening
 | [Same network](web-settings.png) | Under **设置 → 局域网共享**, enable **启用局域网访问**, click **应用设置** and scan the QR code. The default port is `3312`. |
 | [Temporary internet link](quick-tunnel.png) | Open **手机访问**, enter one email address, choose 1 minute to 24 hours, and click **发布监控**. Scan the code and verify the same email address with the one-time code. |
 
-LAN access uses HTTP without a login. Enable it only on a trusted network. The app remembers the LAN setting between launches. Temporary links route traffic through Cloudflare. Closing the dialog leaves the link active. Click **停止发布** to stop it early, or exit WF Monitor.
+LAN access uses HTTP without a login. Enable it only on a trusted network. Starting with v7.6.1, the LAN listener is off at every launch, even after upgrading from a version that enabled it. The app retains your address, port and screenshot sharing preference. Check that preference before enabling LAN access again.
+
+Temporary links route traffic through Cloudflare. Closing the dialog leaves the link active. Click **停止发布** to stop it early, or exit WF Monitor.
 
 ## Save screenshots and recordings
 

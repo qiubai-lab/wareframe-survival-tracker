@@ -47,7 +47,7 @@ class HistoryTests(unittest.TestCase):
         bad.mkdir()
         (bad/"监控记录.sqlite3").write_bytes(b"bad")
         (self.root/"unrelated.csv").write_bytes(b"unrelated")
-        with patch("recording.review_frame", side_effect=AssertionError):
+        with patch("cv2.imdecode", side_effect=AssertionError):
             entries, skipped = scan(self.root)
         self.assertEqual(skipped, 1)
         self.assertEqual([e.path for e in entries], [rec.path, previous])

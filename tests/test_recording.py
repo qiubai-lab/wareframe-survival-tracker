@@ -1,5 +1,6 @@
 from pathlib import Path
 import csv
+import locale
 import sqlite3
 from contextlib import closing
 import tempfile
@@ -15,11 +16,28 @@ from detector import Reading
 from monitor import Update
 from recording import (ABNORMAL_DROP, FIELDS, INTERPOLATED, LEGACY, WITH_PHOTOS,
                        Point, Recording, duration)
-from visitors import NAMES, identify
+from visitors import NAMES, glyphs, identify, templates
 
 
 class VisitTests(unittest.TestCase):
     def test_supplied_title_and_transmission_independently(self):
+        self.check_supplied_regions()
+
+    def test_supplied_regions_without_simhei(self):
+        truetype = ImageFont.truetype
+
+        def yahei_only(file, size):
+            if Path(file).name != "msyh.ttc":
+                raise OSError("Font not installed")
+            return truetype(file, size)
+
+        for cache in (glyphs, templates):
+            cache.cache_clear()
+            self.addCleanup(cache.cache_clear)
+        with patch("visitors.ImageFont.truetype", side_effect=yahei_only):
+            self.check_supplied_regions()
+
+    def check_supplied_regions(self):
         with np.load(Path(__file__).with_name("visitor_sample.npz")) as sample:
             for label, x, y in (("title", 431, 39), ("side", 846, 383)):
                 a = sample[label]
@@ -48,6 +66,14 @@ class SessionTests(unittest.TestCase):
     def send(self, second, oxygen, visitor=None):
         sample = Update("采样", reading=Reading(oxygen), visitor=visitor, timestamp=second)
         self.data.record(sample)
+
+    def test_session_directory_with_ascii_locale(self):
+        previous = locale.setlocale(locale.LC_CTYPE)
+        self.addCleanup(locale.setlocale, locale.LC_CTYPE, previous)
+        locale.setlocale(locale.LC_CTYPE, "C")
+        self.data._write(Point(0, "10:00:00", 80, "", "数字识别"))
+        self.assertRegex(self.data.path.parent.name, r"^生存_\d{8}_\d{6}_\d{6}$")
+        self.assertEqual(Recording.load(self.data.path).count, 1)
 
     @patch("recording.time.monotonic")
     def test_dedup_gaps_and_sqlite(self, now):
@@ -152,10 +178,10 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(rec.points[-1].status, ABNORMAL_DROP)
                 self.assertEqual(rec.interpolated, 0)
 
-    def test_replay_recalculates_interpolation_affected_by_bad_endpoint(self):
-        # The old 54% estimate was calculated using the misread 9% as its right endpoint.
+    def test_replay_preserves_stored_drops_interpolations_and_gaps(self):
+        # Even if a live reading would be rejected, a replay must match the saved record.
         samples = [(0, 98, "圆环估算"), (3.015, 54, INTERPOLATED), (6.031, 9, "数字识别"),
-                   (9.047, 96, "双重校验通过"), (12.047, 79, "圆环估算"), (15.062, 91, "圆环估算")]
+                   (9.047, 96, "双重校验通过"), (12.047, None, "等待生存任务"), (15.062, 91, "圆环估算")]
         path = self.data.directory / "监控记录.csv"
         with path.open("w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
@@ -173,8 +199,9 @@ class SessionTests(unittest.TestCase):
             with self.subTest(source=source.suffix):
                 before = source.read_bytes()
                 history = Recording.load(source)
-                self.assertEqual([p.value for p in history.points], [98, 97, 97, 96, 94, 91])
-                self.assertEqual((history.low, history.interpolated), (91, 3))
+                self.assertEqual([(p.seconds, p.value, p.status) for p in history.points], samples)
+                self.assertEqual((history.low, history.interpolated, history.count), (9, 1, 5))
+                self.assertEqual(history.latest_oxygen.value, 91)
                 self.assertEqual(source.read_bytes(), before)
 
     def test_legacy_csv_formats_remain_read_only(self):

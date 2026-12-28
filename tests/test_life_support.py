@@ -9,7 +9,7 @@ import numpy as np
 from detector import Detector, Reading
 from mission_time import MissionClock
 from monitor import Update, encode_image
-from recording import Recording, REVIEWED
+from recording import Recording
 
 
 class LifeSupportTests(unittest.TestCase):
@@ -52,7 +52,7 @@ class LifeSupportTests(unittest.TestCase):
         self.assertIsNone(detector.read(only_label).value)
         self.assertIsNone(detector.read(np.zeros_like(self.frame)).anchor)
 
-    def test_old_unrecognized_records_are_reviewed_read_only(self):
+    def test_unrecognized_samples_remain_missing_even_with_readable_photos(self):
         with tempfile.TemporaryDirectory() as tmp:
             rec = Recording(Path(tmp))
             rec.start()
@@ -66,9 +66,9 @@ class LifeSupportTests(unittest.TestCase):
             original = rec.path.read_bytes()
             self.assertIsNone(Recording.load(rec.path, cancelled=lambda: True))
             replay = Recording.load(rec.path)
-            self.assertEqual(replay.reviewed, 1)
-            self.assertEqual(replay.photos[0].status, REVIEWED)
-            self.assertEqual(replay.photos[0].value, 97)
-            self.assertEqual(replay.photos[0].game_time, "03:30")
+            self.assertEqual(replay.points, rec.points)
+            self.assertEqual(replay.photos[0].status, "等待生存任务")
+            self.assertIsNone(replay.photos[0].value)
+            self.assertEqual(replay.photos[0].game_time, "")
             self.assertIsNone(replay.photos[1].value)
             self.assertEqual(rec.path.read_bytes(), original)

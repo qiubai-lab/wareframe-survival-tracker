@@ -367,7 +367,7 @@ class LanPage(Page):
         self.label(32, 253, "允许查看游戏截图", 14)
         self.share = Switch(self, 481, 238, self.photos, self.changed)
         self.line(32, 283, 524, 283)
-        self.footer("应用后立即生效，重启保留设置", "应用设置", self.apply)
+        self.footer("启用仅本次有效，重启后自动关闭", "应用设置", self.apply)
         self.links = Surface(self, self.scale)
         self.links.place(x=self.px(32), y=self.px(290), width=self.px(492), height=self.px(150))
         self.watch(self.host, self.port)
@@ -431,7 +431,7 @@ class LanPage(Page):
         except (OSError, ValueError) as exc:
             self.feedback(exc, AMBER)
         else:
-            self.feedback("已更新局域网设置" if self.web.server else "局域网共享已关闭", MINT)
+            self.feedback("局域网共享已开启，重启后自动关闭" if self.web.server else "局域网共享已关闭", MINT)
         self.app.render()
         self.show_links()
 
